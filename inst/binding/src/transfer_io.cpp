@@ -140,15 +140,18 @@ std::unique_ptr<column> upload_fixed(type_id id, size_type n, BlockFn&& block) {
 
 // The doubles are copied as they are (an NA keeps its payload); NA (R_IsNA) is
 // null, NaN stays a value.
-std::unique_ptr<column> numeric_to_gpu(NumericVector x) {
-    const double* src = REAL(x);
-    return upload_fixed<double>(type_id::FLOAT64, x.size(),
+static std::unique_ptr<column> doubles_to_gpu(const double* src, size_type n) {
+    return upload_fixed<double>(type_id::FLOAT64, n,
         [src](size_t r0, int cnt, double* out) {
             std::memcpy(out, src + r0, static_cast<size_t>(cnt) * sizeof(double));
             uint64_t v = 0;
             for (int j = 0; j < cnt; ++j) v |= static_cast<uint64_t>(!is_r_na(src[r0 + j])) << j;
             return v;
         });
+}
+
+std::unique_ptr<column> numeric_to_gpu(NumericVector x) {
+    return doubles_to_gpu(REAL(x), x.size());
 }
 
 // A bit64::integer64 vector is a REALSXP whose 8 bytes are the int64 value, NA
@@ -540,12 +543,13 @@ static void download_copy(const T* dev, size_type n, T* out) {
 //     counter that lives in Rcpp and is shared by every Rcpp package, and a skipped
 //     destructor would leave it raised. The binding draws no R random numbers.
 //
-// R acts on a pending interrupt only in R_CheckUserInterrupt() and the evaluator, and
-// raises a warning (options(warn = 2) makes it an error) only where code asks for
-// one. Nothing on these routes does either: no R code is evaluated and the binding
-// has no Rf_warning() or R_CheckUserInterrupt(); the lossy and unholdable conditions
-// are raised in R (raise_collect_issues()). So the only jumps are R's allocation and
-// Rf_mkCharLenCE() errors, and any R call that may allocate belongs in a region.
+// Any R allocation can jump: with an error (out of memory, a NUL byte in
+// Rf_mkCharLenCE()) or with an interrupt, because R's garbage collector delivers a
+// pending interrupt (END_SUSPEND_INTERRUPTS) at the first allocation that triggers a
+// collection. So no allocation on these routes is "too small to fail": each one runs
+// in a region or with nothing to unwind. The binding raises no Rf_warning() on these
+// routes (the lossy and unholdable conditions are raised in R,
+// raise_collect_issues()), so options(warn = 2) is no source of jumps here.
 // ---------------------------------------------------------------------------
 
 // R_UnwindProtect() with a continuation token made in advance.
@@ -605,20 +609,47 @@ private:
 // Huge pages for a large result vector. R takes a large vector's memory fresh from the
 // system (mmap), and the first write to each 4 KiB page of it is a page fault: for the
 // 280 MB result of a 1e7-row, four-column collect() that is about half of the time. With
-// transparent huge pages set to `madvise` (the common default) the kernel serves a
-// 2 MiB page per fault, and only to memory that asked for it, so the vector's memory
-// asks, after R allocates it and before the first write (a vector R initialises is
-// written first: a character vector, a list). Only the whole huge pages inside the
-// vector's data are advised, so no byte outside the vector is touched. The call is an
-// advice: any error from it (a kernel without THP, `never`, a container that refuses)
-// is ignored, and the data is the same either way.
+// transparent huge pages set to `madvise` the kernel serves a 2 MiB page per fault, and
+// only to memory that asked for it, so the vector's memory asks, after R allocates it
+// and before the first write (a vector R initialises is written first: a character
+// vector, a list). Only the whole huge pages inside the vector's data are advised, so no
+// byte outside the vector is touched. The call is an advice: any error from it (a
+// kernel without THP, `never`, a container that refuses) is ignored, and the data is the
+// same either way.
+//
+// The advice is given only where the kernel's THP `defrag` setting is `defer` or
+// `never`: there a fault in an advised range never stalls to compact memory. Under
+// `madvise` (the kernel's default), `defer+madvise` or `always` it may, and on a host
+// whose memory is full of page cache that could make collect() slower and push cached
+// file data out, so nothing is advised. A missing or unreadable file, or `enabled` set
+// to `never` (where the advice is ignored anyway), means no advice either.
 static std::atomic<bool> g_collect_hugepages{true};          // test hook gpu_collect_hugepages()
 static std::atomic<uint64_t> g_collect_hugepage_count{0};    // vectors advised with a successful call
 
-// The huge page size: what the kernel reports, 2 MiB when it does not say. A power
-// of two, else 2 MiB.
+// The bracketed word of a sysfs setting such as "always [defer] madvise never"; empty
+// when the file is absent or has none.
+static std::string thp_setting(const char* name) {
+    std::string path = std::string("/sys/kernel/mm/transparent_hugepage/") + name;
+    std::string word;
+    if (std::FILE* f = std::fopen(path.c_str(), "r")) {
+        char line[256];
+        if (std::fgets(line, sizeof line, f)) {
+            const char* open = std::strchr(line, '[');
+            const char* close = open ? std::strchr(open, ']') : nullptr;
+            if (close) word.assign(open + 1, close);
+        }
+        std::fclose(f);
+    }
+    return word;
+}
+
+// What the kernel says, read once: the huge page size (a power of two, else 2 MiB; 0
+// when nothing is to be advised on this system).
 static uintptr_t huge_page_bytes() {
     static const uintptr_t bytes = [] {
+        const std::string defrag = thp_setting("defrag");
+        if (defrag != "defer" && defrag != "never") return static_cast<uintptr_t>(0);
+        if (thp_setting("enabled") == "never") return static_cast<uintptr_t>(0);
         uintptr_t b = static_cast<uintptr_t>(2) << 20;
         if (std::FILE* f = std::fopen("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "r")) {
             unsigned long long v = 0;
@@ -638,6 +669,7 @@ static void advise_huge_pages(void* data, size_t bytes) {
 #ifdef MADV_HUGEPAGE
     if (bytes == 0 || !g_collect_hugepages.load(std::memory_order_relaxed)) return;
     const uintptr_t page = huge_page_bytes();
+    if (page == 0) return;
     const uintptr_t begin = reinterpret_cast<uintptr_t>(data);
     const uintptr_t from = (begin + page - 1) & ~(page - 1);
     const uintptr_t to = (begin + bytes) & ~(page - 1);
@@ -1219,49 +1251,59 @@ static bool decimal_to_double(__int128_t x, int scale, double& out, bool& lossy)
     return true;
 }
 
-// DECIMAL32/64/128 (rep type Rep) to double; false (the slot cleared) when a value is
-// beyond the double range.
-template <typename Rep>
-static bool decimal_to_r(const cudf::column_view& col, const Slot& slot, bool& lossy) {
+// DECIMAL32/64/128 (rep type Rep) to double, into the n doubles `alloc()` returns (called
+// once, after the host copy is fetched); false when a value is beyond the double range.
+template <typename Rep, typename Alloc>
+static bool decimal_fill(const cudf::column_view& col, bool& lossy, Alloc alloc) {
     const size_type n = col.size();
     std::vector<Rep> v = fetch_fixed<Rep>(col);
     HostValidity hv(col);
     const int scale = static_cast<int>(col.type().scale());
-    double* rv = REAL(slot.make(REALSXP, n));
+    double* rv = alloc();
     for (size_type j = 0; j < n; ++j) {
         if (hv.any() && hv.is_null(j)) { rv[j] = NA_REAL; continue; }
         double d;
-        if (!decimal_to_double(static_cast<__int128_t>(v[j]), scale, d, lossy)) {
-            slot.clear();
-            return false;
-        }
+        if (!decimal_to_double(static_cast<__int128_t>(v[j]), scale, d, lossy)) return false;
         rv[j] = d;
     }
     return true;
+}
+
+// ... into an R vector in `slot`; false (the slot cleared) when a value is beyond the
+// double range.
+template <typename Rep>
+static bool decimal_to_r(const cudf::column_view& col, const Slot& slot, bool& lossy) {
+    const size_type n = col.size();
+    const bool ok = decimal_fill<Rep>(col, lossy, [&] { return REAL(slot.make(REALSXP, n)); });
+    if (!ok) slot.clear();
+    return ok;
 }
 
 // A DECIMAL32/64/128 column as a FLOAT64 device column, through the same
 // converter collect() uses (correctly rounded for <= 15 digits and a scale within
 // 10^22; `lossy` otherwise). `overflow` is set, and the column is all null, when
 // a value is beyond the double range. R raises both conditions.
+//
+// Its caller (the parquet reader) holds a device column, so this makes no R object at
+// all: an R allocation here could jump and leak that column. The doubles are made on
+// the host and uploaded from there.
 std::unique_ptr<cudf::column> decimal_to_f64_column(const cudf::column_view& col,
                                                     bool& lossy, bool& overflow) {
-    UnwindToken token;   // see the rules above: made before any C++ object of this function
-    Rcpp::Shield<SEXP> holder(new_vector(token, VECSXP, 1, Shape::Plain));
-    const Slot slot{token, holder, 0};
+    const size_type n = col.size();
+    std::unique_ptr<double[]> host(new double[n > 0 ? n : 1]);
+    auto alloc = [&] { return host.get(); };
     bool held = false;
     switch (col.type().id()) {
-        case type_id::DECIMAL32: held = decimal_to_r<int32_t>(col, slot, lossy); break;
-        case type_id::DECIMAL64: held = decimal_to_r<int64_t>(col, slot, lossy); break;
-        default: held = decimal_to_r<__int128_t>(col, slot, lossy); break;
+        case type_id::DECIMAL32: held = decimal_fill<int32_t>(col, lossy, alloc); break;
+        case type_id::DECIMAL64: held = decimal_fill<int64_t>(col, lossy, alloc); break;
+        default: held = decimal_fill<__int128_t>(col, lossy, alloc); break;
     }
     if (!held) {
         overflow = true;
         return cudf::make_numeric_column(data_type{type_id::FLOAT64}, col.size(),
                                          mask_state::ALL_NULL);
     }
-    Rcpp::NumericVector v(VECTOR_ELT(holder, 0));
-    return numeric_to_gpu(v);
+    return doubles_to_gpu(host.get(), n);
 }
 
 // The codes (index + 1, NA where the row is null) of a dictionary column whose
