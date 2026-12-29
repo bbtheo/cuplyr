@@ -951,11 +951,18 @@ switches, which are read only by the load that creates the resource.
   today's error, naming the first such string in row order. A wrong estimate costs time, never a
   value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
   fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
-  Rule for the keys (`make_key_strings()`): a C++ exception must never cross `R_UnwindProtect`'s
-  C frames, so the keys' offsets and bytes (64-bit offsets possible) are downloaded to host
-  buffers first, the NUL / length check runs on them, and the region under `Rcpp::unwindProtect()`
-  holds only `Rf_mkCharLenCE` and `SET_STRING_ELT` (what remains is R's own memory error). Keep
-  anything that can throw or has a destructor out of it. Test hooks:
+  Two rules hold while the route holds the device dictionary (`fill_from_dictionary()`). An R
+  allocation is made only inside an `R_UnwindProtect` region: an R memory error is a longjmp past
+  C++ destructors and would leave the dictionary allocated for the session. `UnwindToken` runs the
+  region with a continuation token made *before* the encode (`Rcpp::unwindProtect()` makes its
+  token, an R allocation, on entry) and rethrows a jump as `Rcpp::LongjumpException` from a C++
+  frame, so the dictionary is freed and `END_RCPP` resumes R's error. And a C++ exception never
+  crosses the region's C frames: the keys' offsets and bytes (64-bit offsets possible) come down
+  to host buffers first, the NUL / length check runs on them, and the region holds only R's calls
+  (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
+  afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
+  destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
+  makes R's allocations fail at each point with `mem.maxVSize()`). Test hooks:
   `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
   column filled from codes.
 
