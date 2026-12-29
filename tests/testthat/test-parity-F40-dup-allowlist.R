@@ -91,9 +91,9 @@ test_that("bind_cols() of a grouped table with minimal repair errors at bind_col
                class = "tibble_error_column_names_must_be_unique")
   for (lazy in c(FALSE, TRUE)) {
     gx <- tbl_gpu(d, lazy = lazy) |> group_by(x)
-    expect_error(cuplyr::bind_cols(gx, tbl_gpu(d, lazy = lazy), .name_repair = "minimal"),
+    expect_error(dplyr::bind_cols(gx, tbl_gpu(d, lazy = lazy), .name_repair = "minimal"),
                  class = "tibble_error_column_names_must_be_unique")
-    expect_error(cuplyr::bind_cols(gx, d, .name_repair = "minimal"),
+    expect_error(dplyr::bind_cols(gx, d, .name_repair = "minimal"),
                  class = "tibble_error_column_names_must_be_unique")
   }
 })
@@ -104,7 +104,7 @@ test_that("ungrouped duplicated-name tables stay on the allow-list", {
   ref_bind <- dplyr::bind_cols(d, d, .name_repair = "minimal")
   for (lazy in c(FALSE, TRUE)) {
     # bind_cols with minimal repair on ungrouped inputs
-    b <- cuplyr::bind_cols(tbl_gpu(d, lazy = lazy), tbl_gpu(d, lazy = lazy), .name_repair = "minimal")
+    b <- dplyr::bind_cols(tbl_gpu(d, lazy = lazy), tbl_gpu(d, lazy = lazy), .name_repair = "minimal")
     expect_identical(names(b), names(ref_bind))
     expect_identical(collect(b), ref_bind)
     expect_identical(collect(select(b, 5)), tibble::tibble(y = c(3, 4)))
@@ -140,13 +140,13 @@ test_that("bind_rows(.id = <existing column>) replaces that column like dplyr (r
   ref_gy <- dplyr::bind_rows(group_by(d, y), d, .id = "y")
   for (lazy in c(FALSE, TRUE)) {
     gd <- tbl_gpu(d, lazy = lazy)
-    expect_identical(collect(cuplyr::bind_rows(gd, gd, .id = "x")), ref_x)
-    expect_identical(collect(cuplyr::bind_rows(gd, gd, .id = "y")), ref_y)
+    expect_identical(collect(dplyr::bind_rows(gd, gd, .id = "x")), ref_x)
+    expect_identical(collect(dplyr::bind_rows(gd, gd, .id = "y")), ref_y)
 
-    bx <- cuplyr::bind_rows(group_by(gd, x), gd, .id = "x")
+    bx <- dplyr::bind_rows(group_by(gd, x), gd, .id = "x")
     f40g_expect_grouped(bx, ref_gx)
     expect_identical(group_vars(rename(bx, id = 1)), "id")
-    f40g_expect_grouped(cuplyr::bind_rows(group_by(gd, y), gd, .id = "y"), ref_gy)
+    f40g_expect_grouped(dplyr::bind_rows(group_by(gd, y), gd, .id = "y"), ref_gy)
   }
 })
 

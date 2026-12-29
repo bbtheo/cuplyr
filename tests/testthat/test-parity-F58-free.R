@@ -137,8 +137,8 @@ f58_lazy_cases <- list(
     function(a, b) compute(filter(left_join(mutate(a, z = x * 2), b, by = "k"), z > 1)),
   "dplyr::bind_rows() of lazy inputs" =
     function(a, b) dplyr::bind_rows(filter(a, x > 0.5), filter(a, x < 0.1)),
-  "cuplyr::bind_rows() of lazy inputs" =
-    function(a, b) cuplyr::bind_rows(filter(a, x > 0.5), filter(a, x < 0.1)),
+  "rbind() of lazy inputs" =
+    function(a, b) rbind(filter(a, x > 0.5), filter(a, x < 0.1)),
   "bind_cols() of lazy inputs" =
     function(a, b) bind_cols(select(mutate(a, y = x * 2), y), select(mutate(a, z = x * 3), z))
 )

@@ -1,5 +1,16 @@
 # cuplyr (development version)
 
+* Breaking: `bind_rows()` and `bind_cols()` are no longer exported, so loading
+  cuplyr after dplyr no longer masks dplyr's two functions, and
+  `cuplyr::bind_rows()` / `cuplyr::bind_cols()` no longer exist. Write
+  `dplyr::bind_rows()` / `dplyr::bind_cols()` (or attach dplyr): they bind a
+  `tbl_gpu` on the GPU as before. `rbind()` and `cbind()` on a `tbl_gpu` still
+  work. Binds of plain data frames are now dplyr's alone, so every
+  `.name_repair` dplyr accepts works. ``?`tbl_gpu-rbind` `` holds what the two help
+  pages said about binding a `tbl_gpu`. `?roll` now states that RcppRoll also
+  exports `roll_mean()` and the like with different defaults, and says to write
+  `cuplyr::roll_mean()` to be sure (#304).
+
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
   a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
   pattern such as `^a{118}$` is one of them, and so is a shorter one with many
@@ -465,13 +476,15 @@
   columns and values of `readr::read_csv()`: the column types are guessed from the rows
   readr samples, `col_types =` declares types by R type name, and `col_names`,
   `skip`, `n_max`, `delim`, `quote`, `na` and `decimal_mark` work as in readr,
-  with doubles that have readr's bits. A value that is not of its column's type
+  with doubles that have readr's bits (doubles, integers and date-times are
+  converted on fast paths that give readr's values, and an eager read with
+  guessed types parses the file once). A value that is not of its column's type
   is `NA` with a `cuplyr_warning_csv_parse` warning. A lazy table has no reader
   filter, one file is read per call, and a column readr guesses as `number` or
   `time` is `character`. How a file that is not well-formed reads, the few
   well-formed values that read differently (such as `"Yes" `, a quoted word
   followed by a space, which reads as `Yes`), and the other differences
-  from readr are in `?read_csv_gpu` (#226).
+  from readr are in `?read_csv_gpu` (#226, #401).
 
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or

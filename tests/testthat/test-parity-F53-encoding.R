@@ -157,7 +157,7 @@ test_that("set operations and bind_rows treat latin1 and UTF-8 as equal", {
     expect_equal(collect(intersect(ga, gb)), intersect(a, b))
     expect_equal(arrange(collect(union(ga, gb)), s), arrange(union(a, b), s))
     expect_equal(collect(setdiff(ga, gb)), setdiff(a, b))
-    bound <- cuplyr::bind_rows(ga, gb)
+    bound <- dplyr::bind_rows(ga, gb)
     expect_equal(collect(count(bound, s)) |> arrange(s),
                  count(dplyr::bind_rows(a, b), s) |> arrange(s))
     got <- collect(bound)$s

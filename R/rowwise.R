@@ -679,7 +679,7 @@ rowwise_expressions_ok <- function(expressions) {
 rowwise_with_row_ids <- function(.data, helper) {
   n <- dim(.data)[[1L]]
   ids <- tbl_gpu(tibble::tibble(!!helper := seq_len(n)), lazy = FALSE)
-  joined <- bind_cols(set_tbl_gpu_field(ungrouped(.data), "exec_mode", "eager"), ids)
+  joined <- gpu_bind_cols(set_tbl_gpu_field(ungrouped(.data), "exec_mode", "eager"), ids)
   if (has_pending_ops(joined)) {
     joined <- compute(joined)
   }

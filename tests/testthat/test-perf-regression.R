@@ -651,6 +651,47 @@ test_that("perf: csv_read", {
   }, calibration = "transfer")
 })
 
+# An eager read of a mixed file of seven columns (integer, text, two doubles, integer, logical,
+# date; 5e5 rows), with the types declared and with the types guessed. The time is the text
+# read plus the conversions of the columns, no collect().
+test_that("perf: csv_read_eager_declared", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".csv")
+  n <- 500000L
+  set.seed(1)
+  utils::write.csv(data.frame(
+    id = seq_len(n), g = sample(sprintf("grp%03d", 1:500), n, TRUE), x = round(stats::runif(n, 0, 1e4), 4),
+    y = stats::rnorm(n), k = sample.int(1e6, n, TRUE), flag = sample(c(TRUE, FALSE), n, TRUE),
+    day = as.Date("2020-01-01") + sample.int(1500, n, TRUE)), path, row.names = FALSE)
+  types <- c(id = "integer", g = "character", x = "double", y = "double", k = "integer", flag = "logical",
+             day = "Date")
+  got <- read_csv_gpu(path, col_types = types, lazy = FALSE)
+  expect_identical(dim(got), c(500000L, 7L))
+
+  expect_no_perf_regression("csv_read_eager_declared", function() {
+    read_csv_gpu(path, col_types = types, lazy = FALSE)
+  }, calibration = "transfer")
+})
+
+test_that("perf: csv_read_eager_guessed", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".csv")
+  n <- 500000L
+  set.seed(1)
+  utils::write.csv(data.frame(
+    id = seq_len(n), g = sample(sprintf("grp%03d", 1:500), n, TRUE), x = round(stats::runif(n, 0, 1e4), 4),
+    y = stats::rnorm(n), k = sample.int(1e6, n, TRUE), flag = sample(c(TRUE, FALSE), n, TRUE),
+    day = as.Date("2020-01-01") + sample.int(1500, n, TRUE)), path, row.names = FALSE)
+  got <- read_csv_gpu(path, lazy = FALSE)
+  expect_identical(dim(got), c(500000L, 7L))
+
+  expect_no_perf_regression("csv_read_eager_guessed", function() {
+    read_csv_gpu(path, lazy = FALSE)
+  }, calibration = "transfer")
+})
+
 # 1e6 rows is one slice of the sliced writer.
 test_that("perf: parquet_write", {
   skip_if_no_gpu()

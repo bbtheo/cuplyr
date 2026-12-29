@@ -83,3 +83,7 @@ setdiff(a, b) |> collect()
 setequal(a, b)
 \dontshow{\}) # examplesIf}
 }
+\seealso{
+\link{tbl_gpu-rbind} for \code{dplyr::bind_rows()} and \code{dplyr::bind_cols()}
+on GPU tables.
+}

@@ -720,8 +720,11 @@ and gives either the cuDF pattern or a reason for the CPU.
 
 ### Binds, set operations, rows_*()
 
-- `bind_rows()` and `bind_cols()` are plain functions, so that `!!!` works. They flatten their
-  arguments as dplyr does, compute lazy inputs first, find each column's type by the rule under
+- cuplyr exports neither `bind_rows()` nor `bind_cols()` (#304): `dplyr::bind_rows()`/`bind_cols()` reach
+  the GPU through `vec_proxy.tbl_gpu()` (`R/vctrs.R`), and `rbind()`/`cbind()` call `gpu_bind_rows()`/
+  `gpu_bind_cols()` (`R/bind.R`; internal callers use these or `bind_rows_list()`, never dplyr's).
+  No formal but `.id`/`.name_repair` follows their `...`: it would take a user's input of that
+  name. They flatten their arguments as dplyr does, compute lazy inputs first, find each column's type by the rule under
   "Common types", and fill missing columns with nulls. A list or data frame column sends the call
   to dplyr.
 - Set operations are distinct, semi and anti joins on ungrouped rows. x's groups are put back at
@@ -829,8 +832,39 @@ optional.
 - libcudf's CSV reader takes no predicate.
 - Every column is read as a string. `R/io-csv.R` guesses the types with a port of vroom's guesser,
   on the rows vroom would sample, and `io_csv.cpp` converts with readr's rules. libcudf's typed
-  parse differs from readr's. Doubles repeat the arithmetic of `bsd_strtod()`, which isn't
-  correctly rounded, so that the bits match.
+  parse differs from readr's. Doubles have the bits of `bsd_strtod()`, which isn't correctly
+  rounded: `to_double()` takes libcudf's `to_floats()` where the two agree (at most 18 digits, a
+  decimal exponent of -28 to 28) and repeats the arithmetic in `parse_double()` elsewhere.
+- Each type has a fast path for the ordinary text and a general path for the rest, and the results
+  are the same (`test-parity-401-*.R`). Doubles: see above; a row with more than 18 digits (zeros in
+  front count, so `0.000123456789012345` too) or a decimal exponent past 28 either way goes to
+  `parse_double()`, which reads a written exponent from its digits after the sign and the zeros in
+  front of them (the first 18, more being a huge exponent) and clamps it at 307 as vroom does;
+  readr's exponent is a 32-bit int, so from 2^31 on the two differ (the help page says so). Integers
+  (INT32 and INT64): `to_integer()` takes a row that is an optional `-` and 1 to 9 digits (18 for
+  INT64) straight from `to_integers()`, and the rest through `integer_any()` (a regex, the range,
+  and the count of values too large for the type), scattered back. The fast class is decided from
+  `count_bytes()` and `starts_with()`, not from `is_integer()` alone, which takes `+5` and a lone
+  `-` (readr reads `+5` as NA and a lone `-` as 0), so those two are excluded in the AST whatever
+  the libcudf version. Date-times: `to_datetime()` reads the shape of the first text that has one on
+  the host, parses the column by that format and keeps the rows that write back to their text, then
+  goes round again on the rows left (a few shapes at most); what is left after that goes to
+  `datetime_any()` (at once all `NA` when no row is a date-time), which relies on `to_timestamps()`
+  reading a clock that stops early (`10:30` against `%S`) as zeros for the rest: libcudf's header
+  leaves that undefined, and `test-parity-401-datetimes.R` ("a clock cut short") is the check when
+  libcudf moves.
+- An eager read whose types are guessed parses the file once: `gpu_csv_sample(keep = )` keeps
+  the text of every column the read returns, `csv_make_scan()` puts it in `scan$text` and
+  `csv_lower_scan()` converts it with `gpu_csv_convert()`. A lazy table keeps no text (the plan
+  reads the file as it is when it runs). The kept text is a table of the `read_csv` call's
+  release scope, so an out-of-memory retry (which repeats the call) frees the first attempt's text
+  before it parses the file again; `test-parity-401-reads.R` and `-cost.R` inject the error into
+  `gpu_csv_convert()` for that.
+- Two hooks for tests, like `parquet_write_slice_bytes()`: `csv_slice_rows()` (the rows
+  converted at a time, `2^20`) and `csv_small_file_bytes()` (a file up to this size, `4 MiB`, is
+  read into host memory and its bytes looked at, to skip the trimming and the quote pass on the
+  GPU; 0 turns that off). With no argument they return the setting; with one they set it and
+  return the old value invisibly. Both are arguments of the binding, not C++ state.
 - **Two inputs fault the GPU inside libcudf**: `detect_whitespace_around_quotes`, which must stay
   off, and a file whose last byte opens a quoted field, which `csv_check_tail()` refuses first.
 - Which lines count as blank or short depends on the line alone, never on the columns the plan
@@ -937,7 +971,8 @@ Its reason must come from the code that made the decision.
 - A verb built on another reports under its own name (`fallback_notice_as()`).
 
 **Errors** should be dplyr's, with dplyr's call and context (`verb_error_call()`,
-`mutate_dot_error()`). A native error for a missing column is raised only when nothing before it
+`mutate_dot_error()`). While `dplyr::bind_rows()`/`bind_cols()` hands a bind to cuplyr, the
+entry frame is `vec_proxy.tbl_gpu()`; `error_entry_frame()` names dplyr's binder frame instead. A native error for a missing column is raised only when nothing before it
 could have failed first.
 
 **Plan text.** `show_query()` and `explain()` print from `R/plan-text.R`, and
