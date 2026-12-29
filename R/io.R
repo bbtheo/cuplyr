@@ -214,40 +214,39 @@ parquet_nrow <- function(paths) {
 #  - otherwise UTC
 parquet_footer_meta <- function(info) {
   kv <- info$kv
-  get <- function(key) {
-    i <- match(key, names(kv))
-    if (is.na(i)) NULL else kv[[i]]
-  }
-  levels <- list()
-  tz <- list()
+  keys <- as.character(names(kv))
   stamps <- startsWith(info$types, "TIMESTAMP_") & info$types != "TIMESTAMP_DAYS"
-  arrow <- NULL
-  if (any(stamps) && !is.null(raw <- get("ARROW:schema"))) {
-    arrow <- parquet_arrow_tz(raw)
+  # (each kind of key is looked up for all columns at once: a footer can have many of both)
+  get <- function(prefix, nms) kv[match(paste0(prefix, nms, recycle0 = TRUE), keys)]
+
+  levels <- list()
+  if (any(startsWith(keys, "cuplyr.levels."))) {
+    nms <- info$names[info$types == "STRING"]
+    raw <- get("cuplyr.levels.", nms)
+    nms <- nms[!is.na(raw)]
+    decoded <- lapply(raw[!is.na(raw)], parquet_decode_netstrings)
+    ok <- !vapply(decoded, function(lv) is.null(lv) || anyDuplicated(lv) > 0L, logical(1))
+    if (any(ok)) {  # (none: the same `list()` as a file without such keys has)
+      levels <- stats::setNames(decoded[ok], nms[ok])
+      for (j in which(get("cuplyr.ordered.", nms[ok]) %in% "true")) attr(levels[[j]], "ordered") <- TRUE
+    }
   }
-  has_levels <- any(startsWith(as.character(names(kv)), "cuplyr.levels."))
-  for (j in which(stamps | (has_levels & info$types == "STRING"))) {
-    nm <- info$names[[j]]
-    ft <- info$types[[j]]
-    if (identical(ft, "STRING") && !is.null(raw <- get(paste0("cuplyr.levels.", nm)))) {
-      lv <- parquet_decode_netstrings(raw)
-      if (!is.null(lv) && !anyDuplicated(lv)) {
-        if (identical(get(paste0("cuplyr.ordered.", nm)), "true")) attr(lv, "ordered") <- TRUE
-        levels[[nm]] <- lv
-      }
+
+  tz <- list()
+  if (any(stamps)) {
+    nms <- info$names[stamps]
+    zones <- rep("UTC", length(nms))
+    arrow <- match("ARROW:schema", keys)
+    if (!is.na(arrow)) {
+      arrow <- parquet_arrow_tz(kv[[arrow]])
+      hit <- match(nms, arrow$names)
+      zones[!is.na(hit)] <- arrow$tz[hit[!is.na(hit)]]
     }
-    if (startsWith(ft, "TIMESTAMP_") && ft != "TIMESTAMP_DAYS") {
-      zone <- "UTC"
-      stored <- get(paste0("cuplyr.tz.", nm))
-      if (!is.null(stored) && identical(stored, "na")) {
-        zone <- NA_character_
-      } else if (!is.null(stored) && startsWith(stored, "z:")) {
-        zone <- substring(stored, 3L)
-      } else if (!is.null(arrow) && !is.na(hit <- match(nm, arrow$names))) {
-        zone <- arrow$tz[[hit]]
-      }
-      tz[[nm]] <- zone
-    }
+    stored <- unname(get("cuplyr.tz.", nms))
+    zoned <- !is.na(stored) & startsWith(stored, "z:")
+    zones[zoned] <- substring(stored[zoned], 3L)
+    zones[stored %in% "na"] <- NA_character_
+    tz <- stats::setNames(as.list(zones), nms)
   }
   list(levels = levels, tz = tz)
 }
@@ -260,15 +259,15 @@ parquet_schema_for <- function(cols, info, meta) {
   types[is.na(types)] <- ftypes[is.na(types)]  # (as parquet_type_map(): the type stays as it is)
   lvls <- vector("list", length(cols))
   zones <- rep("UTC", length(cols))
-  for (k in which((ftypes == "STRING" & length(meta$levels) > 0L) | types == "TIMESTAMP_MICROSECONDS")) {
-    if (identical(ftypes[[k]], "STRING") && !is.null(l <- meta$levels[[cols[[k]]]])) {
-      types[[k]] <- "DICTIONARY32"
-      lvls[[k]] <- l
-    }
-    if (identical(types[[k]], "TIMESTAMP_MICROSECONDS")) {
-      zones[[k]] <- meta$tz[[cols[[k]]]] %||% "UTC"
-    }
-  }
+  # (a blank name finds nothing, as with `[[`: such a column has no factor levels or zone)
+  find <- function(x) replace(match(cols, names(x)), cols == "", NA_integer_)
+  hit <- find(meta$levels)
+  coded <- which(ftypes == "STRING" & !is.na(hit))
+  types[coded] <- "DICTIONARY32"
+  lvls[coded] <- meta$levels[hit[coded]]
+  hit <- find(meta$tz)
+  zoned <- which(types == "TIMESTAMP_MICROSECONDS" & !is.na(hit))
+  zones[zoned] <- vapply(meta$tz[hit[zoned]], identity, character(1))
   list(
     names = cols,
     types = types,

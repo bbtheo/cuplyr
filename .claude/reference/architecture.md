@@ -811,13 +811,17 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   checked against the scan's. libcudf reads a file with text columns from its first column index on,
   and a file with an offset index but no statistics has none, so it would copy the whole file to
   host memory per parse. `FooterSource` hands it the page index alone for that one read. Before
-  the read, `check_page_index()` holds the page index of every column that is read to its footer
-  entry: the data pages one after the other to the chunk's end, rows ascending from 0 so that each
-  page holds rows and the last ends within the row group, every per-page list of the offset index
-  and the column index as long as the pages (histograms: a level per page), no null count above
-  its page's rows. libcudf goes by the index unchecked, and a page index whose pages don't fit their
-  column chunk breaks the GPU. That is `cuplyr_error_parquet_invalid` at the read (the open
-  succeeds, since the walk does not read the index); an unread column's index is not looked at.
+  the read, `check_page_index()` holds the page index of every column chunk to its footer entry:
+  the data pages one after the other to the chunk's end, rows ascending from 0 so that each page
+  holds rows and the last ends within the row group, the byte sizes, null counts and histograms
+  (a level per page) as long as the pages, no null count above its page's rows. libcudf goes by the
+  index unchecked, and one whose pages don't fit their column chunk breaks the GPU, or ends R: its
+  `column_info_for_row_group()` goes over the chunks of ALL columns on the host, those that aren't
+  read too, by page number. So a bad index of a column that is read (a pushed filter's included) is
+  `cuplyr_error_parquet_invalid` at the read (the open succeeds, since the walk does not read the
+  index), and a bad one of any other column is dropped from the metadata libcudf gets.
+  `null_pages`, `min_values` and `max_values` are not checked: only libcudf's experimental hybrid
+  scan reads them. That is so in 26.02 and 26.10; look again when libcudf changes.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
   type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are

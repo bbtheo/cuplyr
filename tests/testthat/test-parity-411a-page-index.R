@@ -2,9 +2,11 @@
 #
 # The fixtures are one file of 50,000 rows with `i` (INTEGER) and `s` (text), NAs in both and
 # 3 data pages of each (20,000, 20,000 and 10,000 rows), given an offset index and a column
-# index, and copies of it with one thing wrong. libcudf goes by every per-page list of a page
-# index without a check, so each of these has to be an error at the read, naming the file, and
-# not a read past a list's end. Only the columns that are read are looked at.
+# index, and copies of it with one thing wrong. libcudf goes by the pages, byte sizes, null
+# counts and histograms of a page index without a check, those of columns that aren't read too.
+# So a damaged one is an error at the read, naming the file, when its column is read, and is
+# kept from libcudf when it isn't. The column index's null pages, minimums and maximums are not
+# used by libcudf's reader, and a list of those that is too short stops nothing.
 
 pi_file <- function(name) normalizePath(pq_fixture(paste0("page_index_", name, ".parquet")))
 pi_rows <- function() {
@@ -14,6 +16,14 @@ pi_rows <- function() {
 }
 pi_read <- function(f, columns = NULL, lazy = FALSE) {
   as.data.frame(collect(read_parquet_gpu(f, columns = columns, lazy = lazy)))
+}
+
+# Where the bytes `what` start in `b`; they have to be there once.
+pi_find <- function(b, what) {
+  at <- which(b == what[[1L]])
+  for (k in seq_along(what)[-1L]) at <- at[b[at + k - 1L] == what[[k]]]
+  stopifnot(length(at) == 1L)
+  at
 }
 
 test_that("a page index with a column index and per-page sizes reads, whole or by column", {
@@ -28,12 +38,11 @@ test_that("a page index with a column index and per-page sizes reads, whole or b
                    want[!is.na(want$i) & want$i > 8L, , drop = FALSE], ignore_attr = "row.names")
 })
 
-test_that("a list of the page index that is not one entry per page is an error at the read", {
+test_that("a list of the page index that libcudf uses and is not one entry per page is an error at the read", {
   skip_if_no_gpu()
   # (name, the column it damages)
-  damaged <- c(null_pages_short = "i", min_values_short = "i", null_counts_short = "i",
-               null_counts_over = "i", histogram_short = "i", page_rows_zero = "i",
-               unencoded_bytes_short = "s")
+  damaged <- c(null_counts_short = "i", null_counts_over = "i", histogram_short = "i",
+               page_rows_zero = "i", unencoded_bytes_short = "s")
   for (nm in names(damaged)) {
     f <- pi_file(nm)
     # the open succeeds: the walk does not read the index
@@ -44,9 +53,69 @@ test_that("a list of the page index that is not one entry per page is an error a
                  class = "cuplyr_error_parquet_invalid", info = nm)
     expect_error(pi_read(f, columns = damaged[[nm]]), "does not fit its column chunks",
                  class = "cuplyr_error_parquet_invalid", info = nm)
-    # the other column's index is intact and is all a read of it looks at
+    # the other column's index is intact; the damaged one does not reach libcudf
     other <- setdiff(c("i", "s"), damaged[[nm]])
     expect_identical(pi_read(f, columns = other), pi_rows()[other], info = nm)
     expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3, info = nm)
   }
+})
+
+test_that("lists of the column index that libcudf's reader never uses don't stop a read, filtered or not", {
+  skip_if_no_gpu()
+  want <- pi_rows()
+  for (nm in c("null_pages_short", "min_values_short")) {
+    f <- pi_file(nm)
+    expect_identical(pi_read(f), want, info = nm)
+    parquet_last_read(reset = TRUE)
+    got <- as.data.frame(collect(filter(read_parquet_gpu(f, lazy = TRUE), i > 8L)))
+    expect_length(parquet_last_read()$predicates, 1L)
+    expect_identical(got, want[!is.na(want$i) & want$i > 8L, , drop = FALSE], ignore_attr = "row.names", info = nm)
+  }
+})
+
+test_that("a column index without an offset index is not used", {
+  skip_if_no_gpu()
+  f <- withr::local_tempfile(fileext = ".parquet")
+  for (nm in c("full", "histogram_short")) {
+    b <- readBin(pi_file(nm), "raw", file.size(pi_file(nm)))
+    # the length the footer gives for the offset index of `i`: 33 (in zigzag) becomes 0
+    at <- pi_find(b, as.raw(c(0x17, 0x15, 0x42, 0x16)))
+    b[at + 2L] <- as.raw(0L)
+    writeBin(b, f)
+    expect_identical(pi_read(f), pi_rows(), info = nm)
+    expect_identical(pi_read(f, columns = "s"), pi_rows()["s"], info = nm)
+    expect_identical(pi_read(f, columns = "i"), pi_rows()["i"], info = nm)
+  }
+})
+
+test_that("a page index of a column chunk that names no column ends in an error, not a crash", {
+  skip_if_no_gpu()
+  b <- readBin(pi_file("full"), "raw", file.size(pi_file("full")))
+  # the path of the chunk of `i`, list("i"), becomes an empty list: libcudf gives it column -1
+  at <- pi_find(b, as.raw(c(0x19, 0x18, 0x01, 0x69)))
+  b <- b[-(at + 2:3)]
+  b[at + 1L] <- as.raw(0x08)
+  n <- length(b)
+  len <- readBin(b[n - 7:4], "integer", size = 4L, endian = "little") - 2L
+  b[n - 7:4] <- writeBin(len, raw(), size = 4L, endian = "little")
+  f <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(b, f)
+  for (cols in list(NULL, "i", "s")) {
+    expect_error(pi_read(f, columns = cols), class = "cuplyr_error_parquet_invalid")
+  }
+  expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})
+
+test_that("a page count far too large in a list column that isn't read doesn't stop the read", {
+  skip_if_no_gpu()
+  src <- normalizePath(pq_fixture("arrow_nested.parquet"))
+  b <- readBin(src, "raw", file.size(src))
+  # the offset index of the list `l` (11 bytes): 20,000,000 empty page locations instead of 1
+  expect_identical(b[464:467], as.raw(c(0x19, 0x1c, 0x16, 0xb2)))
+  b[464:474] <- as.raw(c(0x19, 0xfc, 0x80, 0xda, 0xc4, 0x09, rep(0L, 5L)))
+  f <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(b, f)
+  want <- pi_read(src, columns = "x")
+  expect_identical(nrow(want), 3L)
+  expect_identical(pi_read(f, columns = "x"), want)
 })

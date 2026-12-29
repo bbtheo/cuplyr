@@ -86,12 +86,14 @@ struct Fb {
     }
 };
 
-inline bool all_base64(const std::string& v) {
-    for (unsigned char c : v) {
+inline bool all_base64(const char* at, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(at[i]);
         if (!(std::isalnum(c) || c == '+' || c == '/' || c == '=')) return false;
     }
     return true;
 }
+inline bool all_base64(const std::string& v) { return all_base64(v.data(), v.size()); }
 
 // True when the schema can be read and none of its top-level fields is a Duration, the
 // one type libcudf takes from it. False: ask libcudf.

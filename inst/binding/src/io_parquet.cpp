@@ -270,13 +270,20 @@ bool chunk_above_min(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t ro
 // element itself, or its ancestor below the root); -1 when none is asked for.
 std::vector<int> column_of_element(const FileMetaData& f, const std::unordered_map<std::string, int>& want) {
     std::vector<int> col(f.schema.size(), -1);
+    std::vector<size_t> top(f.schema.size(), 0);  // the top-level ancestor, 0: not known yet
+    std::vector<size_t> below;                    // the elements between `e` and the one that gives it
     for (size_t e = 1; e < f.schema.size(); ++e) {
-        size_t top = e;
-        // (the parent of an element comes before it; the count only guards a schema that isn't)
-        for (size_t hops = 0; f.schema[top].parent_idx > 0 && hops < f.schema.size(); ++hops) {
-            top = static_cast<size_t>(f.schema[top].parent_idx);
+        size_t at = e;
+        below.clear();
+        // (each element is walked once, however deep the schema; the count only guards one
+        // whose parents go round in a circle)
+        while (top[at] == 0 && f.schema[at].parent_idx > 0 && below.size() < f.schema.size()) {
+            below.push_back(at);
+            at = static_cast<size_t>(f.schema[at].parent_idx);
         }
-        auto it = want.find(f.schema[top].name);
+        if (top[at] == 0) top[at] = at;
+        for (size_t b : below) top[b] = top[at];
+        auto it = want.find(f.schema[top[e]].name);
         if (it != want.end()) col[e] = it->second;
     }
     return col;
@@ -461,8 +468,10 @@ std::string footer_arrow_schema(const std::string& buf) {
             if (!(c & 0x80)) { ok = true; break; }
         }
         if (!ok || len == 0 || len > buf.size() - p) continue;
-        std::string v = buf.substr(p, static_cast<size_t>(len));
-        if (cuplyr::all_base64(v)) return v;
+        // (looked at in place: a copy per match would be quadratic in a footer full of matches)
+        if (cuplyr::all_base64(buf.data() + p, static_cast<size_t>(len))) {
+            return buf.substr(p, static_cast<size_t>(len));
+        }
     }
     return "";
 }
@@ -681,11 +690,14 @@ int64_t chunk_start(const cudf::io::parquet::ColumnChunkMetaData& m) {
 
 // Does the page index of a chunk fit its footer entry? The data pages lie one after the other
 // and end where the chunk does; the rows they start at begin with 0 and go up, so that every
-// page holds rows and the last one ends within the row group; and every per-page list of the
-// offset index and the column index has an entry per page (a histogram one per level and page),
-// no null count above the rows of its page. libcudf goes by all of this without a check, and an
-// index that does not fit (zeroed, say) ends in an illegal address on the device, which breaks
-// the GPU for the rest of the session. `max_rep` and `max_def` are the column's levels.
+// page holds rows and the last one ends within the row group; and the byte sizes, null counts
+// and histograms have an entry per page (a histogram one per level and page), no null count
+// above the rows of its page. libcudf goes by all of this without a check, and an index that
+// does not fit (zeroed, say) ends in an illegal address on the device, which breaks the GPU for
+// the rest of the session, or past the end of a list on the host, which ends R. The column
+// index's null_pages, min_values and max_values are not held to anything: libcudf's reader never
+// looks at them, with a filter or without (only its experimental hybrid scan does, which cuplyr
+// doesn't use). `max_rep` and `max_def` are the column's levels.
 bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_rep, int max_def) {
     const auto& oi = *c.offset_index;
     const auto& pages = oi.page_locations;
@@ -697,10 +709,7 @@ bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_r
     if (oi.unencoded_byte_array_data_bytes && oi.unencoded_byte_array_data_bytes->size() != np) return false;
     const cudf::io::parquet::ColumnIndex* ci = c.column_index ? &*c.column_index : nullptr;
     if (ci) {
-        if (ci->null_pages.size() != np || ci->min_values.size() != np || ci->max_values.size() != np ||
-            (ci->null_counts && ci->null_counts->size() != np)) {
-            return false;
-        }
+        if (ci->null_counts && ci->null_counts->size() != np) return false;
         // (libcudf reads the histograms at page * (max level + 1))
         const auto short_of = [np](const auto& h, int max_level) {
             const size_t levels = static_cast<size_t>(std::max(max_level, 0)) + 1;
@@ -733,24 +742,34 @@ bool index_fits(const cudf::io::parquet::ColumnChunk& c, int64_t rows, int max_r
     return at == end;
 }
 
-// Are the page indexes of the columns that are read (`names`) fine, in every file? A column that
-// isn't read is not looked at: libcudf doesn't use its index.
-void check_page_index(const std::vector<FileMetaData>& md, const std::vector<std::string>& files,
+// Hold the page index of every column chunk to its pages, in every file, before libcudf sees it.
+// libcudf goes over the indexes of all chunks of a row group it reads, those of columns that
+// aren't read (`names` has the ones that are) too, so none that doesn't fit may stay: in a
+// column that is read it is an error, in any other it is dropped, and libcudf does without it.
+void check_page_index(std::vector<FileMetaData>& md, const std::vector<std::string>& files,
                       const std::vector<std::string>& names) {
     std::unordered_map<std::string, int> want;
     for (size_t j = 0; j < names.size(); ++j) want.emplace(names[j], static_cast<int>(j));
     for (size_t i = 0; i < md.size() && i < files.size(); ++i) {
         const std::vector<int> col = column_of_element(md[i], want);
-        for (const auto& rg : md[i].row_groups) {
-            for (const auto& c : rg.columns) {
-                if (!c.offset_index || c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() ||
-                    col[c.schema_idx] < 0) {
-                    continue;
+        for (auto& rg : md[i].row_groups) {
+            for (auto& c : rg.columns) {
+                // A chunk without a path has no schema element (-1), so its index can't be
+                // checked: dropped. libcudf itself refuses the -1 where it goes by indexes. An
+                // element past the schema it would not refuse; its parse gives none.
+                const bool placed = c.schema_idx >= 0 && static_cast<size_t>(c.schema_idx) < col.size();
+                bool fits = false;
+                if (placed && c.offset_index) {
+                    const auto& e = md[i].schema[c.schema_idx];
+                    fits = index_fits(c, rg.num_rows, e.max_repetition_level, e.max_definition_level);
                 }
-                const auto& e = md[i].schema[c.schema_idx];
-                if (!index_fits(c, rg.num_rows, e.max_repetition_level, e.max_definition_level)) {
+                if (fits) continue;
+                if ((placed && c.offset_index && col[c.schema_idx] >= 0) || (!placed && c.schema_idx >= 0)) {
                     Rcpp::stop("the page index of '%s' does not fit its column chunks", files[i].c_str());
                 }
+                // (a column index is of no use to libcudf without its offset index)
+                c.offset_index.reset();
+                c.column_index.reset();
             }
         }
     }

@@ -50,6 +50,8 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -387,14 +389,13 @@ public:
             out.types.emplace_back(t);
         }
         bool arrow_seen = false;
+        std::unordered_set<std::string> have;  // the keys kept so far
         for (auto& kv : kv_) {
             const bool arrow = kv.first == "ARROW:schema";
             arrow_seen = arrow_seen || arrow;
             if (!arrow && kv.first.rfind("cuplyr.", 0) != 0) continue;
             if (has_nul(kv.first)) return;
-            bool dup = false;
-            for (const auto& have : out.kv) dup = dup || have.first == kv.first;
-            if (dup) return;
+            if (!have.insert(kv.first).second) return;  // (given twice)
             if (arrow) {
                 if (plain_i64 && !arrow_schema_has_no_duration(kv.second)) return;
                 if (kv.second.empty() || !all_base64(kv.second)) continue;
