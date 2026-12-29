@@ -83,20 +83,16 @@ SEXP gpu_arrange(SEXP xptr, IntegerVector col_indices, LogicalVector descending)
 
     // Repeated text sorts by the INT32 rank of its string (text_rank.hpp): same order, same
     // ties. After the sorted check, which saw the strings: a sorted table encodes nothing.
-    // The gather below takes the original rows. (A key that is not text, or not worth it,
-    // stays as it is.)
+    // The gather below takes the original rows. (A key that is not text, not worth it, or
+    // after keys that leave no ties stays as it is.)
     std::vector<std::unique_ptr<cudf::column>> ranks;
-    for (auto& key : key_views) {
-        if (auto rank = text_rank(key)) {
-            ranks.push_back(std::move(rank));
-            key = ranks.back()->view();
-        }
-    }
+    rank_text_keys(key_views, 0, key_views.size(), ranks);
     if (!ranks.empty()) keys_table = cudf::table_view(key_views);
 
     // Stable, as dplyr's sort is: ties keep their order
     std::unique_ptr<cudf::column> sort_indices =
         cudf::stable_sorted_order(keys_table, column_order, null_precedence);
+    ranks.clear();  // nothing reads them after the sort: not alive through the gather
     return make_gpu_table_xptr(
         cudf::gather(view, sort_indices->view(), cudf::out_of_bounds_policy::DONT_CHECK));
 }

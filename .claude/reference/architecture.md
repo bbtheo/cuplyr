@@ -781,9 +781,14 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   after the sorted check, which sees the strings, and only when a sort is needed. Threshold 10,000
   rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also skips the estimate and ranks every text key
   with a value, which is what the `sorted0` shard exercises); above it a key whose
-  `approx_distinct_count()` is over 80 % of its rows keeps the string sort. One hit per key
-  column ranked. Only an allocation failure inside the route is absorbed (the string sort runs,
-  no hit); the OOM retry is not involved. In a window the value columns keep their strings;
+  `approx_distinct_count()` is over 80 % of its rows keeps the string sort. So does a text key
+  after keys (the earlier sort keys, ranks standing in for earlier text; in a window the group
+  keys first) whose estimated distinct rows are over 2 % of the rows: the sort compares the
+  text only between rows tied on them, and measured on 1e6 rows ranking loses from about 3 %
+  (`arrange(id, g)` with a unique `id` took 2.2x as long). Later keys stop there too. At threshold 0
+  the estimates are skipped. One hit per key column ranked. Only a lack of GPU memory
+  (`rmm::out_of_memory`) inside the route is absorbed (the string sort runs, no hit); the OOM
+  retry is not involved. In a window the value columns keep their strings;
   `ops_window.cpp` lists the readers of the key positions. `slice_min()`/`slice_max()`, joins and
   `summarise()` sort strings themselves and don't use it.
 - Measured and dropped: a sort-merge join for sorted keys, and `distinct()` on sorted strings.

@@ -292,6 +292,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
         // its with_order()/nth() tie it with NA, last. libcudf would sort it above +Inf. The
         // value columns keep their NaN.
         std::vector<std::unique_ptr<cudf::column>> nan_nulled_keepalive;
+        std::vector<std::unique_ptr<cudf::column>> ranks;  // text keys' ranks (text_rank.hpp), which `needed` may view
         for (int i = 0; i < order_idx_r.size(); ++i) {
             int idx = order_idx_r[i];
             if (idx < 0 || idx >= n_input) {
@@ -307,6 +308,7 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             orders.push_back(desc ? cudf::order::DESCENDING : cudf::order::ASCENDING);
             null_precs.push_back(desc ? cudf::null_order::BEFORE : cudf::null_order::AFTER);
         }
+        const auto n_sort_keys = needed.size();
         const cudf::table_view sort_keys(needed);
 
         std::map<cudf::size_type, cudf::size_type> value_pos;  // value_idx -> position in `needed`
@@ -345,15 +347,9 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
                 //  - the scatter back, which uses `perm` and no key.
                 // A value column is its own entry of `needed` (value_pos), copied from the
                 // table's original column: lag(g) grouped by g still reads strings.
-                std::vector<std::unique_ptr<cudf::column>> ranks;
-                for (size_t k = 0; k < sort_keys.num_columns(); ++k) {
-                    if (auto rank = text_rank(needed[k])) {
-                        ranks.push_back(std::move(rank));
-                        needed[k] = ranks.back()->view();
-                    }
-                }
+                rank_text_keys(needed, group_indices.size() == 0 ? 1 : 0, n_sort_keys, ranks);
                 const cudf::table_view ranked_keys(
-                    std::vector<cudf::column_view>(needed.begin(), needed.begin() + sort_keys.num_columns()));
+                    std::vector<cudf::column_view>(needed.begin(), needed.begin() + n_sort_keys));
                 perm = cudf::stable_sorted_order(ranked_keys, orders, null_precs);
                 work_view = cudf::table_view(needed);
                 gathered = cudf::gather(work_view, perm->view(), cudf::out_of_bounds_policy::DONT_CHECK);

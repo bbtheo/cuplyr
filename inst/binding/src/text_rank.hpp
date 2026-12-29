@@ -23,14 +23,25 @@
 #include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
 
+#include <rmm/error.hpp>
+
+#include <cstddef>
 #include <memory>
-#include <new>
 #include <utility>
+#include <vector>
 
 namespace cuplyr {
 
 // The share of distinct values above which a key is not ranked.
 constexpr double kRankMaxShare = 0.8;
+// The same share for the keys before a text key: the sort reads the text only between rows
+// equal on those keys, and ranking it (about 3 ms per 1e6 rows) pays off only when many
+// rows tie. Measured on 1e6 rows against the string sort (text of 5e4 distinct values,
+// either 14 or 29 bytes long): ranking wins up to a prefix of 2 % distinct rows, loses from
+// about 3 % (0.95x at 2 %, 1.12x at 5 %, 1.3x at 10 %, 2.2x at 100 %). Text of 20 distinct
+// values still wins at 20 % and 3e4 rows of 500 values break even at 10 to 20 %: the cut-off
+// is the one that never loses.
+constexpr double kRankPrefixMaxShare = 0.02;
 
 // The rank of every row's string among the column's distinct strings, in libcudf's
 // string (byte) order, with the column's nulls: a key that sorts and ties exactly as
@@ -39,10 +50,10 @@ constexpr double kRankMaxShare = 0.8;
 // kRankMaxShare of the rows; a threshold of 0 skips the estimate), has codes that
 // are not INT32, or the GPU has no room: sort the text itself then.
 //
-// Only an allocation failure is absorbed (rmm::out_of_memory derives from
-// std::bad_alloc). Everything the route made is owned by unique_ptrs, so it is freed
-// on the way out, and no hit is counted. Any other error, a CUDA fault included,
-// passes through.
+// Only a lack of GPU memory is absorbed (rmm::out_of_memory: what the pool, the async
+// resource and gpu_oom_inject() throw). Everything the route made is owned by
+// unique_ptrs, so it is freed on the way out, and no hit is counted. Any other error,
+// a CUDA fault included (it reaches us as an rmm::bad_alloc), passes through.
 inline std::unique_ptr<cudf::column> text_rank(const cudf::column_view& key) {
     const cudf::size_type n = key.size();
     const int threshold = sorted_path::min_rows(sorted_path::Route::TextRank);
@@ -69,8 +80,53 @@ inline std::unique_ptr<cudf::column> text_rank(const cudf::column_view& key) {
         }
         sorted_path::hit(sorted_path::Site::TextRank);
         return out;
-    } catch (const std::bad_alloc&) {
+    } catch (const rmm::out_of_memory&) {
         return nullptr;
+    }
+}
+
+// Is `key` a text key the route may rank (text_rank()'s checks that need no GPU work)?
+inline bool text_rank_applies(const cudf::column_view& key) {
+    return key.type().id() == cudf::type_id::STRING && key.size() >= sorted_path::min_rows(sorted_path::Route::TextRank) &&
+           key.null_count() < key.size();
+}
+
+// Do the sort keys `prefix` leave enough ties for the key after them to matter? The sort
+// compares a key only between rows equal on every key before it, so a key after
+// (nearly) unique keys is never read. Estimated distinct rows of the prefix, nulls and
+// NaN as the sort sees them, at most kRankPrefixMaxShare of the rows. A threshold
+// of 0 skips the estimate, as text_rank()'s own. No GPU memory for the estimate counts
+// as "no".
+inline bool text_rank_prefix_ties(const cudf::table_view& prefix) {
+    if (sorted_path::min_rows(sorted_path::Route::TextRank) <= 0) return true;
+    try {
+        const double distinct = static_cast<double>(
+            cudf::approx_distinct_count(prefix, 12, cudf::null_policy::INCLUDE, cudf::nan_policy::NAN_IS_VALID)
+                .estimate());
+        return distinct <= kRankPrefixMaxShare * prefix.num_rows();
+    } catch (const rmm::out_of_memory&) {
+        return false;
+    }
+}
+
+// Replace the text keys among keys[first, last), the sort's keys in order, by their ranks (the
+// ranks live in `ranks`, which must outlive every use of `keys`). keys[0..first) are
+// columns that do not sort (an ungrouped window's constant key); keys[last..) are not keys
+// (a window's value columns). A text key with keys before it is ranked only if those leave
+// ties (text_rank_prefix_ties(); ranks already made stand in for earlier text keys). Once
+// one is refused, every later key has a prefix that is at least as distinct: none is ranked.
+inline void rank_text_keys(std::vector<cudf::column_view>& keys, std::size_t first,
+                           std::size_t last, std::vector<std::unique_ptr<cudf::column>>& ranks) {
+    for (std::size_t k = first; k < last; ++k) {
+        if (!text_rank_applies(keys[k])) continue;
+        if (k > first && !text_rank_prefix_ties(cudf::table_view(
+                             std::vector<cudf::column_view>(keys.begin() + first, keys.begin() + k)))) {
+            break;
+        }
+        if (auto rank = text_rank(keys[k])) {
+            ranks.push_back(std::move(rank));
+            keys[k] = ranks.back()->view();
+        }
     }
 }
 

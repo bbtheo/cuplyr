@@ -1154,6 +1154,23 @@ test_that("perf: arrange_text_distinct_eager", {
   }, calibration = "kernel")
 })
 
+# A unique key before the text key: the sort never compares the text, so the route must
+# leave it alone (the estimate of the keys before it is this id's cost).
+test_that("perf: arrange_unique_then_text_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  df <- data.frame(id = sample.int(1e6),
+                   g = sprintf("customer-%05d", sample.int(5e4, 1e6, replace = TRUE)),
+                   y = runif(1e6))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_unique_then_text_eager", function() {
+    out <- dplyr::arrange(gpu_df, id, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)
