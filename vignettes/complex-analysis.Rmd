@@ -521,19 +521,16 @@ gpu_memory_state()
 gpu_gc()
 ```
 
-The GPU pays off from the smallest table we measured, 10 rows, for a five-verb
-pipeline in a warm session (not the first call of a session). dplyr did not win
-at any size from 10 to 1e7 rows, whether the data was already on the GPU or the
-upload and the collect were counted. At 10 rows, cuplyr with its default
-settings took 1.75 ms against 2.70 ms for dplyr with the data on the GPU, and
-1.98 ms against 2.71 ms with the upload and the collect counted. Up to 1e4 rows
-the gain is under 2 ms, so it rarely matters there. `filter()` and `mutate()` on
-their own are a tie or a loss on a small table: at 1e3 rows they take as long as
-dplyr's, and a `filter()` with the upload and the collect counted takes 0.82 ms
-against 0.34 ms. The figures are from the run of 2026-12-29 on an RTX 5070.
+The GPU pays off from the smallest table we measured, 10 rows, for a pipeline of
+five verbs. dplyr was slower at every size up to 1e7 rows. That holds with the
+data already on the GPU and with the upload and the collect counted. Up to 1e4
+rows the gain is under 2 ms, so it rarely matters. On a small table, one
+`filter()` or `mutate()` takes about as long as in dplyr, and a `filter()` with
+the upload and the collect counted is slower. All figures are from warm runs,
+not from the first call of a session, on 2026-12-29 on an RTX 5070.
 
-`vignette("performance", package = "cuplyr")` has the method and the other
-cases.
+`vignette("performance", package = "cuplyr")` has the method, the tables behind
+these figures and the cases where dplyr is faster.
 
 ## See also
 

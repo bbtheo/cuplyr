@@ -41,12 +41,13 @@ library(dplyr)
 `show_query(x, optimized = FALSE)` prints the plan as you wrote it.
 `show_query(x)` prints the same text as `explain(x)`.
 
-The printout starts with the source, then has one line per step, each step the
-dplyr call it stands for. In this article a step is *below* another when it is
-closer to the source, so it runs earlier, and *above* it when it is closer to
-the result. Think of a stack with the source at the bottom. The printout lists
-the stack from the bottom: the source on the first line and the last step at
-the end, so a step below another is printed before it.
+The printout starts with a title line and then the source, followed by one line
+per step, each step the dplyr call it stands for. In this article a step is
+*below* another when it is closer to the source, so it runs earlier, and *above*
+it when it is closer to the result. Think of a stack with the source at the
+bottom. The printout lists the stack from the bottom: the source right after the
+title and the last step at the end, so a step below another is printed before
+it.
 
 
 ``` r
@@ -371,10 +372,10 @@ tbl_gpu(mtcars) |>
 
 A filter that sits directly on a join, as you wrote it or after crossing a
 barrier above the join, can move into the join's inputs. It lands on the last
-step of each input it enters. A filter written above a `mutate()` or `select()` on a
-join usually stays above the join: write it right after the join if you want it
-to move. What moves depends on the join type and its arguments. The examples
-use two small tables:
+step of each input it enters. A filter written above a `mutate()` or `select()`
+on a join usually stays above the join: write it right after the join if you
+want it to move. What moves depends on the join type and its arguments. The
+examples use two small tables:
 
 
 ``` r
@@ -383,7 +384,8 @@ y <- tbl_gpu(data.frame(k = c(1, 2, 2, 4), v = c(10, 20, 30, 40)))
 ```
 
 For `semi_join()` and `anti_join()` the whole filter moves into the left input.
-The right input's `columns read:` line shows projection pruning keeping only the key:
+The right input's `columns read:` line shows projection pruning keeping only the
+key:
 
 
 ``` r
@@ -447,10 +449,11 @@ the join stays in the plan (its error comes at `collect()`). With
 `relationship = "many-to-many"` nothing is checked. A join with a check reads
 each input it receives conditions for twice, so a condition moves only into an
 input that is a plain table or parquet read followed by `select()`, `rename()`,
-`filter()` and `mutate()` steps; below an `arrange()`, `summarise()`,
-`distinct()`, `slice()`, a window step or another join it stays above the join.
-With a `by = character()` join and a stated check nothing moves, and the check
-runs when you call the join. In every case the filter is split by predicate:
+`filter()` and `mutate()` steps. If the input has an `arrange()`,
+`summarise()`, `distinct()`, `slice()`, a window step or another join, the
+condition stays above the join. With a `by = character()` join and a stated
+check nothing moves, and the check runs when you call the join. In every case
+the filter is split by predicate:
 
 - A predicate on left columns only moves into the left input of an inner or
   left join.
@@ -771,8 +774,9 @@ filter ended up.
 Each part between barriers is a segment. The optimizer works from the result
 towards the source. A segment below a barrier keeps only the columns that the
 barrier and everything above it read, but it keeps every `mutate` expression,
-because dplyr would compute them. Here the second filter crosses `arrange()` and joins the
-first at the source, and the two mutates stay on either side of the sort:
+because dplyr would compute them. Here the second filter crosses `arrange()` and
+joins the first at the source, and the two mutates stay on either side of the
+sort:
 
 
 ``` r

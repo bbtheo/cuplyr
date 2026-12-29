@@ -20,28 +20,29 @@ knitr::opts_chunk$set(
 
 This article shows where time and memory go in a cuplyr pipeline, when to use
 eager or lazy execution, and where the GPU loses to plain dplyr. The numbers
-come from one benchmark run on one machine (see "Measurements"). One figure
-comes from an earlier run and carries its own date.
+come from one benchmark run on one machine (see "Measurements") and from a check
+of one case with a different allocator setting on the same day (see "Transfers
+(4 columns)"). Two figures come from an earlier run and carry that run's date.
 `vignette("query-optimization", package = "cuplyr")` explains the optimizer
 passes. This article measures what they buy.
 
-The GPU pays off from the smallest table we measured, 10 rows, for a five-verb
-pipeline in a warm session (not the first call of a session). dplyr did not win
-at any size from 10 to 1e7 rows, whether the data was already on the GPU or the
-upload and the collect were counted. At 10 rows, cuplyr with its default
-settings took 1.75 ms against 2.70 ms for dplyr with the data on the GPU, and
-1.98 ms against 2.71 ms with the upload and the collect counted. Up to 1e4 rows
-the gain is under 2 ms, so it rarely matters there. `filter()` and `mutate()` on
-their own are a tie or a loss on a small table: at 1e3 rows they take as long as
-dplyr's, and a `filter()` with the upload and the collect counted takes 0.82 ms
-against 0.34 ms. The figures are from the run of 2026-12-29 on an RTX 5070.
+The GPU pays off from the smallest table we measured, 10 rows, for a pipeline of
+five verbs. dplyr was slower at every size up to 1e7 rows. That holds with the
+data already on the GPU and with the upload and the collect counted. Up to 1e4
+rows the gain is under 2 ms, so it rarely matters. On a small table, one
+`filter()` or `mutate()` takes about as long as in dplyr, and a `filter()` with
+the upload and the collect counted is slower. All figures are from warm runs,
+not from the first call of a session, on 2026-12-29 on an RTX 5070.
 
-Use lazy (the default) for pipelines. It is not faster. It ties with eager up to
-1e6 rows and is 0.72 ms slower at 1e7 rows. Its advantage is memory. Lazy frees
-every intermediate column when the pipeline finishes. Eager keeps them until R's
-garbage collector runs, so in a loop they pile up until the card is full and
-cuplyr's out-of-memory handler has to step in. "Reading the results" says what
-that cost in an earlier run.
+Use lazy (the default) for pipelines. It is not faster in general. On the
+five-verb pipeline it ties with eager up to 1e6 rows and is 0.72 ms slower at
+1e7 rows. The exception we measured is a query the optimizer can cut down, where
+lazy took 23% less time than eager at 1e7 rows (see "A case built for the
+optimizer"). Its main advantage is memory. Lazy frees every intermediate column
+when the pipeline finishes. Eager keeps them until R's garbage collector runs,
+so in a loop they pile up until the card is full and cuplyr's out-of-memory
+handler has to step in. "Reading the results" says what that cost in an earlier
+run.
 
 ```{r setup}
 library(cuplyr)
@@ -233,11 +234,11 @@ The 4-column table takes 28 MB in memory at 1e6 rows and 280 MB at 1e7.
 Most of the `collect()` time is R getting fresh memory from the system for the
 280 MB result, not the copy from the GPU. We checked this on the same day with
 the same case (1e7 rows, 4 columns): three fresh R processes for each setting,
-run alternately. `collect()` took 75.1 ms with glibc's default settings and
-32.1 ms with `MALLOC_MMAP_THRESHOLD_=4000000000`,
-`MALLOC_TRIM_THRESHOLD_=16000000000` and `MALLOC_TOP_PAD_=67108864`. Upload
-took 37.7 to 38.5 ms with the defaults and 39.2 to 39.6 ms with those settings.
-The tables show the default settings, which is what you get.
+run alternately. `collect()` took 75.1 ms with the C library's allocator at its
+default settings, and 32.1 ms with the allocator set to keep freed memory in
+the process instead of handing it back to the system. Upload took 37.7 to
+38.5 ms with the defaults and 39.2 to 39.6 ms with the changed setting. The
+tables show the default settings, which is what you get.
 
 ### A case built for the optimizer
 
@@ -276,9 +277,9 @@ is already recorded (optimize, run, copy the result to R):
   2.56 ms) and at 1e7 rows 0.72 ms slower (5.78 against 5.05 ms, 14%).
 - Up to 1e5 rows the time of a call does not depend on the number of rows. The
   eager pipeline takes 1.80 to 1.83 ms from 10 to 1e5 rows, and lazy takes 1.75
-  to 1.79 ms. That is the per-call floor. Recording the lazy plan, which is work in the R
-  session only, takes 0.92 ms of lazy's 1.77 ms at 1e3 rows (see "Recording a
-  lazy plan").
+  to 1.79 ms. That is the per-call floor. Recording the lazy plan, which is work
+  in the R session only, takes 0.92 ms of lazy's 1.77 ms at 1e3 rows (see
+  "Recording a lazy plan").
 - Recording the five-verb lazy plan took 0.92 ms at 1e3 rows and at 1e7 rows.
   It does not depend on the number of rows. Running the recorded plan took
   0.75 ms at 1e3 rows and 4.74 ms at 1e7 rows.
@@ -297,16 +298,16 @@ is already recorded (optimize, run, copy the result to R):
   per row behind until R's next `gc()`: 32.4 MB at 1e6 rows and 324 MB at 1e7
   rows. Run it again before the `gc()` and the pool keeps growing. This run did
   not repeat a loop that fills the card, because that is hard on a card that
-  also drives a display. In an earlier run (2026-10-26, cuplyr 0.1.1.9000, driver
-  615.78.08), five back-to-back eager calls on 5e7 rows took 68.4 ms each and
-  lazy took 18.0 ms, because the pool grew until cuplyr's out-of-memory handler
-  ran `gc()` and `gpu_gc()` and retried the step.
-- Against dplyr with the data on the GPU, both modes are 1.8 to 1.9 times as fast
-  at 1e3 rows (3.32 ms against 1.82 eager and 1.77 lazy), 10 times as fast at
-  1e6 rows, and 45 to 52 times at 1e7 rows (dplyr's 263 ms from the first
+  also drives a display. In an earlier run (2026-10-26, cuplyr 0.1.1.9000,
+  driver 615.78.08), five back-to-back eager calls on 5e7 rows took 68.4 ms each
+  and lazy took 18.0 ms, because the pool grew until cuplyr's out-of-memory
+  handler ran `gc()` and `gpu_gc()` and retried the step.
+- Against dplyr with the data on the GPU, both modes are 1.8 to 1.9 times as
+  fast at 1e3 rows (3.32 ms against 1.82 eager and 1.77 lazy), 10 times as fast
+  at 1e6 rows, and 45 to 52 times at 1e7 rows (dplyr's 263 ms from the first
   table). With the upload and the collect counted, lazy cuplyr is 1.6 times as
-  fast at 1e3 rows, 3.3 times at 1e6 rows and 5.1 times at 1e7 rows (dplyr's
-  228 ms from the second table).
+  fast at 1e3 rows, 3.3 times at 1e6 rows and 5.1 times at 1e7 rows
+  (dplyr's 228 ms from the second table).
 
 ## Where the GPU loses
 
@@ -326,14 +327,15 @@ is already recorded (optimize, run, copy the result to R):
   message names the verb, the expression, the reason and how much data was
   copied. A plan break is different. It happens when a lazy plan has to run
   early, for example a `summarise()` of an integer `sum(i + j)`, and it stays on
-  the GPU. `options(cuplyr.plan_break = "warn")` reports it, and it never errors.
-  See `?"cuplyr-fallback"`.
+  the GPU. `options(cuplyr.plan_break = "warn")` reports it, and it never
+  errors. See `?"cuplyr-fallback"`.
 
 ## Practical advice
 
 - Upload once, keep the data on the GPU, and collect once at the end.
 - Use lazy for pipelines, especially on big tables and in loops. Don't expect it
-  to be faster. Its gain is that intermediates don't pile up.
+  to be faster, except where the optimizer can cut work. Its gain is that
+  intermediates don't pile up.
 - Use eager for interactive exploration and single calls where you want each
   result at once.
 - To branch from a shared prefix, `compute()` it once and build the branches
