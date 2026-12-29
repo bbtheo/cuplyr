@@ -14,11 +14,22 @@ p417_advice <- function(on, env = parent.frame()) {
   invisible(old)
 }
 
-# Can this system take the advice at all? Linux with transparent huge pages built in.
+# The kernel's setting in brackets, e.g. "defer" from "always [defer] madvise never";
+# NA without the file.
+p417_thp_setting <- function(name) {
+  f <- file.path("/sys/kernel/mm/transparent_hugepage", name)
+  if (Sys.info()[["sysname"]] != "Linux" || !file.exists(f)) return(NA_character_)
+  sub(".*\\[([^]]*)\\].*", "\\1", readLines(f, n = 1L))
+}
+
+# Is the advice given on this system? Linux with transparent huge pages, and a
+# `defrag` setting under which a fault never compacts memory directly (maintainers'
+# decision: on `madvise`, `defer+madvise` and `always` an advised fault may stall to
+# compact, so nothing is advised there).
 p417_thp <- function() {
-  f <- "/sys/kernel/mm/transparent_hugepage/enabled"
-  Sys.info()[["sysname"]] == "Linux" && file.exists(f) &&
-    !grepl("[never]", readLines(f, n = 1L), fixed = TRUE)
+  enabled <- p417_thp_setting("enabled")
+  defrag <- p417_thp_setting("defrag")
+  !is.na(enabled) && enabled != "never" && !is.na(defrag) && defrag %in% c("defer", "never")
 }
 
 # n rows of every fixed-width type collect() makes, NA in the first, a middle and
@@ -115,6 +126,19 @@ test_that("large fixed-width columns are advised, small ones and text are not", 
   before <- gpu_collect_hugepage_count()
   invisible(collect(words))
   expect_identical(gpu_collect_hugepage_count() - before, 0)
+})
+
+test_that("where an advised fault may compact memory, nothing is advised", {
+  skip_if_no_gpu()
+  defrag <- p417_thp_setting("defrag")
+  skip_if(is.na(defrag) || defrag %in% c("defer", "never"),
+          "THP defrag is defer or never here (or absent)")
+  p417_advice(TRUE)
+  big <- tbl_gpu(p417_frame(), lazy = FALSE)
+  before <- gpu_collect_hugepage_count()
+  got <- collect(big)
+  expect_identical(gpu_collect_hugepage_count() - before, 0)
+  expect_identical(nrow(got), 1100000L)
 })
 
 test_that("switched off, nothing is advised", {
