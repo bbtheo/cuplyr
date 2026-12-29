@@ -171,7 +171,7 @@ final result is copied back to R.
 
 The GPU pays off from the smallest table we measured, 10 rows, for a pipeline of
 five verbs. dplyr was slower at every size up to 1e7 rows. That holds with the
-data already on the GPU and with the upload and the collect counted. Up to 1e4
+data already on the GPU and with the upload counted. Up to 1e4
 rows the gain is under 2 ms, so it rarely matters. On a small table, one
 `filter()` or `mutate()` takes about as long as in dplyr, and a `filter()` with
 the upload and the collect counted is slower. All figures are from warm runs,
