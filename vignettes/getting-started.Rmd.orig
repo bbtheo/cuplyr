@@ -26,9 +26,19 @@ library(cuplyr)
 library(dplyr)
 ```
 
-The GPU pays off on large data, usually above 10 million rows. Below about
-100,000 rows, copying the data to the GPU costs more than it saves, so plain
-dplyr is the better choice there.
+The GPU pays off from the smallest table we measured, 10 rows, for a five-verb
+pipeline: dplyr did not win at any size from 10 to 1e7 rows. With the data already
+on the GPU, lazy cuplyr took 1.75 ms against 2.70 ms for dplyr at 10 rows, and
+2.05 ms against 21.3 ms at 1e6 rows. With the upload and the collect counted, it
+took 1.98 ms against 2.71 ms at 10 rows, and 6.64 ms against 22.1 ms at 1e6
+rows. Up to 1e4 rows the gain is under 2 ms, so it rarely matters there. One
+cheap verb is a tie or a loss on a small table: at 1e3 rows `filter()` and
+`mutate()` take as long as dplyr's, and a `filter()` with the upload and the
+collect counted takes 0.82 ms against 0.34 ms. The figures are from the run of
+2026-12-29 on an RTX 5070.
+
+`vignette("performance", package = "cuplyr")` has the method and the other
+cases.
 
 ## Basic workflow
 

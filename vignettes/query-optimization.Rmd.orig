@@ -34,9 +34,14 @@ library(dplyr)
 
 `show_query()` and `explain()` print the plan as R code, in the order you
 wrote it: the source first, then one line per step, each step the dplyr call it
-stands for. Neither runs anything. `explain(x)` prints the plan the optimizer
-will run. `show_query(x, optimized = FALSE)` prints the plan as you wrote it.
-`show_query(x)` prints the same text as `explain(x)`.
+stands for. In this article a step is *below* another when it is closer to the
+source, so it runs earlier, and *above* it when it is closer to the result.
+Think of a stack with the source at the bottom. The printout lists the stack
+from the bottom: the source on the first line and the last step at the end, so
+a step below another is printed before it. Neither runs anything.
+`explain(x)` prints the plan the optimizer will run.
+`show_query(x, optimized = FALSE)` prints the plan as you wrote it. `show_query(x)`
+prints the same text as `explain(x)`.
 
 ```{r plan-example}
 pipeline <- tbl_gpu(mtcars) |>
@@ -81,10 +86,10 @@ The optimizer runs these passes in order:
 2. Mutate fusion merges a `mutate()` with the `mutate()` directly below it.
 3. Dead-column pruning drops `mutate()` expressions and `select()` columns that
    nothing above uses.
-4. Filter pushdown moves a `filter()` down the plan, so that the steps below
-   it see fewer rows. A filter can pass `mutate()` and `select()` steps, go
-   into the inputs of a join it sits on (see "Into a join") and cross some
-   barriers (see "Barriers").
+4. Filter pushdown moves a `filter()` down the plan, towards the source, so
+   that the steps above it see fewer rows. A filter can pass `mutate()` and
+   `select()` steps, go into the inputs of a join it sits on (see "Into a
+   join") and cross some barriers (see "Barriers").
 5. Filter reordering merges consecutive `filter()` steps into one and sorts the
    predicates by estimated cost.
 6. Scan pushdown hands a filter on a lazy `read_parquet_gpu()` table to the
@@ -194,7 +199,7 @@ tbl_gpu(data.frame(a = 1:3, b = 1, c = 2)) |>
 
 ## Filter pushdown
 
-Moving a filter down means the steps below it see fewer rows.
+Moving a filter down means the steps it passes, which are now above it, see fewer rows.
 
 ### Past a mutate
 

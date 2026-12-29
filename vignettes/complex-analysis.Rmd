@@ -493,22 +493,22 @@ gpu_memory_state()
 #> [1] TRUE
 #> 
 #> $total_bytes
-#> [1] 12433162240
+#> [1] 12385648640
 #> 
 #> $free_bytes
-#> [1] 10514857984
+#> [1] 9953017856
 #> 
 #> $used_bytes
-#> [1] 1918304256
+#> [1] 2432630784
 #> 
 #> $total_gb
-#> [1] 12.43316
+#> [1] 12.38565
 #> 
 #> $free_gb
-#> [1] 10.51486
+#> [1] 9.953018
 #> 
 #> $used_gb
-#> [1] 1.918304
+#> [1] 2.432631
 #> 
 #> $resource
 #> [1] "async"
@@ -521,8 +521,23 @@ gpu_memory_state()
 gpu_gc()
 ```
 
-On a table this small, plain dplyr is often faster because the data has to
-reach the GPU first. The GPU pays off at millions of rows.
+On a table this small, one cheap verb is often faster in plain dplyr, because
+the data has to reach the GPU first. A pipeline of several verbs is
+another matter.
+
+The GPU pays off from the smallest table we measured, 10 rows, for a five-verb
+pipeline: dplyr did not win at any size from 10 to 1e7 rows. With the data already
+on the GPU, lazy cuplyr took 1.75 ms against 2.70 ms for dplyr at 10 rows, and
+2.05 ms against 21.3 ms at 1e6 rows. With the upload and the collect counted, it
+took 1.98 ms against 2.71 ms at 10 rows, and 6.64 ms against 22.1 ms at 1e6
+rows. Up to 1e4 rows the gain is under 2 ms, so it rarely matters there. One
+cheap verb is a tie or a loss on a small table: at 1e3 rows `filter()` and
+`mutate()` take as long as dplyr's, and a `filter()` with the upload and the
+collect counted takes 0.82 ms against 0.34 ms. The figures are from the run of
+2026-12-29 on an RTX 5070.
+
+`vignette("performance", package = "cuplyr")` has the method and the other
+cases.
 
 ## See also
 
