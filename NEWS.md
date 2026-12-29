@@ -473,7 +473,7 @@
   `time` is `character`. How a file that is not well-formed reads, the few
   well-formed values that read differently (such as `"Yes" `, a quoted word
   followed by a space, which reads as `Yes`), and the other differences
-  from readr are in `?read_csv_gpu` (#226).
+  from readr are in `?read_csv_gpu` (#226, #401).
 
 * The C++ is no longer compiled when the package is installed. The package is
   pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
