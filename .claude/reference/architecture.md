@@ -962,7 +962,8 @@ switches, which are read only by the load that creates the resource.
   (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
   afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
   destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
-  makes R's allocations fail at each point with `mem.maxVSize()`). Test hooks:
+  makes R's allocations fail with `mem.maxVSize()` at the result vector, the key vector and the
+  strings). Test hooks:
   `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
   column filled from codes.
 

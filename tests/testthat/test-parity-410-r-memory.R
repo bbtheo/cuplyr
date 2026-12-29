@@ -28,8 +28,10 @@ p410m_with_room <- function(room, code) {
 
 test_that("an R memory error on the text route leaves nothing on the GPU", {
   skip_if_no_gpu()
-  g <- gc()
-  # a heap made large up front (R_VSIZE) would need as large a ballast
+  # R lowers its collection trigger by a fifth per full collection, so a heap an
+  # earlier file in this process grew comes back to the startup size; only a heap
+  # made large up front (R_VSIZE), which would need as large a ballast, stays
+  for (k in 1:25) g <- gc()
   skip_if((g[2L, 3L] - g[2L, 1L]) * 8 > 2^30, "R's vector heap has over 1 GB free (R_VSIZE)")
   old_rows <- gpu_sorted_min_rows(c(collect_text = 0L))
   withr::defer(gpu_sorted_min_rows(old_rows))
@@ -47,7 +49,8 @@ test_that("an R memory error on the text route leaves nothing on the GPU", {
   before <- gpu_alloc_used_bytes()
 
   failed <- 0L
-  for (room in c(0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8)) {
+  # from 1.5 MB on: smaller rooms fail at the result vector, before the route
+  for (room in c(1.5, 2, 2.5, 3, 4, 5, 6, 8)) {
     got <- p410m_with_room(room, gpu_collect(ptr, "g")$g[c(1L, 2L, n)])
     if (identical(got, want)) {
       succeed()
