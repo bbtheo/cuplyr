@@ -522,7 +522,7 @@
   whole into host memory to find the index, and the check for R's integer `NA`
   stored as a value uses the footer's statistics instead of a reduction per
   integer column. On an RTX 5070 a file of 300 integer columns reads in about
-  3 ms instead of 17 and 50 small files in about 7 ms instead of 17. Values,
+  3 ms instead of 16 and 50 small files in about 7 ms instead of 16. Values,
   types and warnings are unchanged, and so are the classes and headlines of the
   errors. A file with a page index whose pages don't fit their column chunk (its
   footer is intact) now fails at the read with `cuplyr_error_parquet_invalid`,
