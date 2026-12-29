@@ -10,8 +10,12 @@
 #                                       whatever the estimate of its distinct values
 #                                       (the suite's sorted0 shard sets every route to 0)
 #   gpu_sorted_hits()["text_rank"]      text sort keys ranked, one per key column
-# From the row threshold on, a key whose estimated distinct values are more than 80 %
-# of its rows keeps the string sort.
+# Only the key that leads the sort is ranked: arrange()'s first key, a window's first
+# group key, or an ungrouped window's first order key. A text key after another key
+# keeps the string sort, which then compares it only within the earlier keys' ties
+# (a maintainers' decision: ranking it there was slower than main in many cases).
+# From the row threshold on, a leading key whose estimated distinct values are more
+# than 80 % of its rows keeps the string sort.
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -78,11 +82,12 @@ test_that("arrange() by repeated text takes the rank route and keeps dplyr's ord
   d <- t409_frame()
   expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(d, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
-  # two text keys, each ranked, with a double key holding NaN and NA after them
+  # two text keys, the leading one ranked, with a double key holding NaN and NA after them
   expect_equal(p16_both(d, function(x) arrange(x, g, desc(h), y), "text_rank"),
-               c(eager = 2, lazy = 2))
-  expect_equal(p16_both(d, function(x) arrange(x, k, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
-  expect_equal(p16_both(d, function(x) arrange(x, desc(y), h), "text_rank"), c(eager = 1, lazy = 1))
+               c(eager = 1, lazy = 1))
+  # text after another key stays text
+  expect_equal(p16_both(d, function(x) arrange(x, k, desc(g)), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(x, desc(y), h), "text_rank"), c(eager = 0, lazy = 0))
   # ties keep the input order: the key alone, the row number dropped
   expect_same_as_dplyr(d, function(x) select(arrange(x, h), h, k))
   expect_same_as_dplyr_lazy(d, function(x) select(arrange(x, desc(h)), h, k))
@@ -115,8 +120,8 @@ test_that("the row threshold: 9,999 rows sort the text, 10,000 rank it", {
   below <- t409_frame(9999L, seed = 4)
   at <- t409_frame(10000L, seed = 4)
   expect_equal(p16_both(below, function(x) arrange(x, g, h), "text_rank"), c(eager = 0, lazy = 0))
-  expect_equal(p16_both(at, function(x) arrange(x, g, h), "text_rank"), c(eager = 2, lazy = 2))
-  expect_equal(p16_both(at, function(x) arrange(x, desc(h), g), "text_rank"), c(eager = 2, lazy = 2))
+  expect_equal(p16_both(at, function(x) arrange(x, g, h), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(at, function(x) arrange(x, desc(h), g), "text_rank"), c(eager = 1, lazy = 1))
 })
 
 test_that("tables of 1,000 rows are never ranked", {
@@ -148,7 +153,7 @@ test_that("the distinct limit: mostly repeated text is ranked, mostly distinct t
   }
 })
 
-test_that("a text key after keys with few ties is not ranked", {
+test_that("a text key after another key is not ranked", {
   skip_if_no_gpu()
   t409_defaults()
   # The sort never compares the text when the keys before it have (almost) no ties:
@@ -163,10 +168,15 @@ test_that("a text key after keys with few ties is not ranked", {
                         "text_rank"), c(eager = 0, lazy = 0))
   expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, i), r = dplyr::min_rank(g))),
                         "text_rank"), c(eager = 0, lazy = 0))
-  # keys before it with many ties: the text still decides most of the order
-  expect_equal(p16_both(d, function(x) arrange(x, k, g), "text_rank"), c(eager = 1, lazy = 1))
-  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, k, g), r = dplyr::row_number())),
-                       "text_rank"))
+  # also after keys with many ties
+  expect_equal(p16_both(d, function(x) arrange(x, k, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, k, g), r = dplyr::row_number())),
+                        "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(d, function(x) arrange(group_by(x, k), g, .by_group = TRUE), "text_rank"),
+               c(eager = 0, lazy = 0))
+  # a text group key leads the sort of .by_group
+  expect_equal(p16_both(d, function(x) arrange(group_by(x, g), k, .by_group = TRUE), "text_rank"),
+               c(eager = 1, lazy = 1))
 })
 
 test_that("mostly distinct text after another key is not ranked", {
@@ -230,8 +240,9 @@ test_that("window functions grouped by repeated text are dplyr's", {
   d <- t409_frame(12000L, seed = 6)
   t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number(), l = dplyr::lag(k),
                                                      s = cumsum(k))), "text_rank"))
-  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, g, h), l = dplyr::lead(i), n = dplyr::n())),
-                       "text_rank"))
+  # the leading group key only
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g, h), l = dplyr::lead(i), n = dplyr::n())),
+                        "text_rank"), c(eager = 1, lazy = 1))
   expect_same_as_dplyr_lazy(d, function(x) ungroup(mutate(group_by(x, h), m = mean(y, na.rm = TRUE),
                                                           f = dplyr::first(i), z = dplyr::last(k))))
 })
@@ -253,8 +264,9 @@ test_that("window functions ordered by text are dplyr's", {
   # ranks of text: the rank scan reads the order column itself
   t409_ranked(p16_both(d, function(x) mutate(x, r = dplyr::min_rank(g), q = dplyr::dense_rank(g),
                                              p = dplyr::percent_rank(h), c = dplyr::cume_dist(g)), "text_rank"))
-  t409_ranked(p16_both(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::min_rank(g), q = dplyr::row_number(h))),
-                       "text_rank"))
+  # after a group key, an order key of text stays text
+  expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::min_rank(g), q = dplyr::row_number(h))),
+                        "text_rank"), c(eager = 0, lazy = 0))
   expect_same_as_dplyr_lazy(d, function(x) ungroup(mutate(group_by(x, k), r = dplyr::dense_rank(g))))
   # an order_by() of text
   expect_same_as_dplyr(d, function(x) mutate(x, l = dplyr::lag(i, order_by = g), c = cumsum(k)))
