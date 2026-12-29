@@ -1174,14 +1174,13 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_head
-List gpu_head(SEXP xptr, int n, CharacterVector col_names);
+SEXP gpu_head(SEXP xptr, int n, SEXP col_names);
 RcppExport SEXP _cuplyr_gpu_head(SEXP xptrSEXP, SEXP nSEXP, SEXP col_namesSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
     Rcpp::traits::input_parameter< int >::type n(nSEXP);
-    Rcpp::traits::input_parameter< CharacterVector >::type col_names(col_namesSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type col_names(col_namesSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_head(xptr, n, col_names));
     return rcpp_result_gen;
 END_RCPP
@@ -1254,25 +1253,23 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_collect
-List gpu_collect(SEXP xptr, CharacterVector col_names);
+SEXP gpu_collect(SEXP xptr, SEXP col_names);
 RcppExport SEXP _cuplyr_gpu_collect(SEXP xptrSEXP, SEXP col_namesSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
-    Rcpp::traits::input_parameter< CharacterVector >::type col_names(col_namesSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type col_names(col_namesSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_collect(xptr, col_names));
     return rcpp_result_gen;
 END_RCPP
 }
 // gpu_collect_slice
-List gpu_collect_slice(SEXP xptr, CharacterVector col_names, int begin, int end);
+SEXP gpu_collect_slice(SEXP xptr, SEXP col_names, int begin, int end);
 RcppExport SEXP _cuplyr_gpu_collect_slice(SEXP xptrSEXP, SEXP col_namesSEXP, SEXP beginSEXP, SEXP endSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
-    Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< SEXP >::type xptr(xptrSEXP);
-    Rcpp::traits::input_parameter< CharacterVector >::type col_names(col_namesSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type col_names(col_namesSEXP);
     Rcpp::traits::input_parameter< int >::type begin(beginSEXP);
     Rcpp::traits::input_parameter< int >::type end(endSEXP);
     rcpp_result_gen = Rcpp::wrap(gpu_collect_slice(xptr, col_names, begin, end));

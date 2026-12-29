@@ -938,7 +938,7 @@ switches, which are read only by the load that creates the resource.
 - The buffer pool is never destroyed by a static destructor: CUDA may be gone at exit.
 - A verb returns when its work is queued. A timing needs `gpu_sync()`. `collect()` and `print()`
   wait by themselves.
-- **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
+- **Text to R** (`fill_character()`, `transfer_io.cpp`): R's lookup of one string per row is
   most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
   `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) the column is encoded with
   `cudf::dictionary::encode()` when `cudf::approx_distinct_count` is at most a share (0.7) of its
@@ -950,22 +950,42 @@ switches, which are read only by the load that creates the resource.
   qualify or whose keys hold a NUL byte (or a string past R's limit): today's route then raises
   today's error, naming the first such string in row order. A wrong estimate costs time, never a
   value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
-  fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
-  Two rules hold while the route holds the device dictionary (`fill_from_dictionary()`). An R
-  allocation is made only inside an `R_UnwindProtect` region: an R memory error is a longjmp past
-  C++ destructors and would leave the dictionary allocated for the session. `UnwindToken` runs the
-  region with a continuation token made *before* the encode (`Rcpp::unwindProtect()` makes its
-  token, an R allocation, on entry) and rethrows a jump as `Rcpp::LongjumpException` from a C++
-  frame, so the dictionary is freed and `END_RCPP` resumes R's error. And a C++ exception never
-  crosses the region's C frames: the keys' offsets and bytes (64-bit offsets possible) come down
-  to host buffers first, the NUL / length check runs on them, and the region holds only R's calls
-  (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
-  afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
-  destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
-  makes R's allocations fail with `mem.maxVSize()` at the result vector, the key vector and the
-  strings). Test hooks:
+  fallbacks); factor levels never do (`may_encode = false`: keys are distinct by definition).
+  The keys' offsets and bytes (64-bit offsets possible) come down to host buffers first, the NUL /
+  length check runs on them, and the codes stream afterwards into a loop that allocates no R memory
+  (`fill_from_dictionary()`). Test hooks:
   `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
   column filled from codes.
+- **An R error on the way to R** (`gpu_collect()`, `gpu_collect_slice()`, `gpu_head()`: `collect()`,
+  `pull()`, `print()`). R's out-of-memory error and an embedded NUL in `Rf_mkCharLenCE()` leave the
+  C++ code by `longjmp`, past every destructor: an `Rcpp::XPtr` or any Rcpp-preserved object stays in
+  Rcpp's precious list (the table's external pointer is then never collected and the table stays on
+  the card for the session), host buffers and the table's `shared_ptr` are never released. The rules
+  for everything these three call (the block comment above the download code in
+  `transfer_io.cpp` has them; `test-parity-419-collect-unwind.R` tests them):
+  1. **Nothing Rcpp-preserved and no copy of the table's `shared_ptr` is alive at an R call that can
+     jump.** The exports take `SEXP` (never `CharacterVector`: the generated wrapper preserves it),
+     reach the table through `get_table_view_raw()` (the address, no named `XPtr`; the `.Call`
+     argument keeps the pointer alive) and make R objects with `Rf_allocVector()` under
+     `PROTECT`/`Rcpp::Shield`, or as an element of the protected result list. R resets its own
+     protect stack on a jump.
+  2. **An R call that can jump while a C++ object with a destructor is alive runs in a region of the
+     export's `UnwindToken`.** The token is made first in the export, before any C++ object exists, and
+     serves every region in turn (a region's value is kept in it until the next region ends: store it
+     in the protected result at once). One region makes one column's vector and attributes
+     (`new_vector()`, through `Slot`) and one makes the strings of one staging chunk (`fill_strings()`);
+     never one per string (a `setjmp` per 4 MiB is free, one per string is not).
+  3. **A region holds R's own calls and plain loops only**: nothing that throws (`check_cuda`, `new`,
+     `std::vector::insert`, `Rcpp::stop`) and nothing with a destructor. Work that can throw is done
+     before the region (the carry of a string spanning chunks, the check for a string past R's limit).
+  4. **Exports are `// [[Rcpp::export(rng = false)]]`**: the generated `RNGScope` raises a counter
+     inside Rcpp, shared by every Rcpp package, which a skipped destructor leaves raised.
+  The error the user sees is R's own, unchanged. An interrupt and `options(warn = 2)` cannot jump
+  here: R acts on them only in `R_CheckUserInterrupt()` and the evaluator, and no code on these
+  routes calls either or raises an R warning from C++. Device memory in a skipped frame (the staging
+  pool) is waited for and freed by the next operation's `begin_operation()`. A new converter takes a
+  `Slot`, allocates its vector with `slot.make()` and writes into it; it never builds an Rcpp vector.
+  Other exports that hold an `XPtr` while they call R do not follow these rules.
 
 ## Per-call cost
 

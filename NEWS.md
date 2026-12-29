@@ -522,6 +522,13 @@
 
 ## Minor improvements and bug fixes
 
+* `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
+  the result (a string with an embedded NUL byte, R out of memory) now give the
+  GPU memory of the table back. Before, the failed call kept the table on the
+  GPU until the R session ended, and the columns already made stayed in R's
+  memory too, so each failed call cost the table's size again. The error
+  message is the same as before (#419).
+
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
   a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
   pattern such as `^a{118}$` is one of them, and so is a shorter one with many

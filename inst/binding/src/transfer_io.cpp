@@ -501,44 +501,225 @@ static void download_copy(const T* dev, size_type n, T* out) {
         });
 }
 
-// A fixed-width column of T as the R vector Vec, `na` for nulls.
-// `download(dev, n, dst)` fills the values (download_copy / download_convert).
-template <typename T, typename Vec, typename Download>
-static Vec fixed_to_r(const cudf::column_view& col, typename Vec::stored_type na,
-                      Download download) {
+// ---------------------------------------------------------------------------
+// Download (device column -> R vector). The rules every converter below keeps,
+// so that an R error in the middle of a collect() leaves nothing behind.
+//
+// An R error (R out of memory in an allocation, an embedded NUL in Rf_mkCharLenCE())
+// is a longjmp to R's top level, which skips every C++ destructor on the way. What
+// the skipped frames hold stays held: an Rcpp::XPtr, an Rcpp vector or any other
+// Rcpp-preserved object stays in Rcpp's precious list for the session (so the
+// table's external pointer is never collected and its finalizer never frees the
+// table), a std::vector or an rmm buffer is never freed, and the table's shared_ptr
+// keeps its count. So, on the routes behind gpu_collect(), gpu_collect_slice() and
+// gpu_head() (and so collect(), pull() and print()):
+//
+//  1. Nothing Rcpp-preserved and no copy of the table's shared_ptr is alive at an
+//     R call that can jump. The exports take SEXP (not CharacterVector), reach the
+//     table through its address (get_table_view_raw(): the .Call argument keeps the
+//     external pointer alive), and make R objects with Rf_allocVector() under
+//     PROTECT / Rcpp::Shield, or as an element of the protected result. R resets
+//     its own protect stack when it jumps.
+//  2. An R call that can jump while a C++ object with a destructor is alive (a host
+//     buffer, a staging lease, a std::function, a device dictionary) runs in a
+//     region of the export's UnwindToken: the jump comes back as an
+//     Rcpp::LongjumpException from a C++ frame, everything unwinds, and END_RCPP
+//     resumes R's error unchanged (same class, same message). The token is made
+//     first in the export, before any C++ object exists. One region makes one
+//     column's vector and its attributes (new_vector()), one region makes the
+//     strings of one staging chunk (fill_strings()); never one per string.
+//  3. A region holds R's own calls and plain loops only: nothing that throws
+//     (check_cuda, `new`, std::vector::insert, Rcpp::stop) and nothing with a
+//     destructor. Work that can throw is done before the region.
+//  4. The exports are `Rcpp::export(rng = false)`: the generated RNGScope raises a
+//     counter that lives in Rcpp and is shared by every Rcpp package, and a skipped
+//     destructor would leave it raised. The binding draws no R random numbers.
+//
+// R acts on a pending interrupt only in R_CheckUserInterrupt() and the evaluator, and
+// raises a warning (options(warn = 2) makes it an error) only where code asks for
+// one. Nothing on these routes does either: no R code is evaluated and the binding
+// has no Rf_warning() or R_CheckUserInterrupt(); the lossy and unholdable conditions
+// are raised in R (raise_collect_issues()). So the only jumps are R's allocation and
+// Rf_mkCharLenCE() errors, and any R call that may allocate belongs in a region.
+// ---------------------------------------------------------------------------
+
+// R_UnwindProtect() with a continuation token made in advance.
+//
+// An R error inside a region does not longjmp past this frame: R_UnwindProtect stops
+// it, and run_protected() throws it on as Rcpp::LongjumpException, so the C++ frames
+// above unwind (their destructors run) and Rcpp's END_RCPP resumes R's error.
+// Rcpp::unwindProtect() does the same but makes its token, itself an R allocation, on
+// entry, while the caller already holds C++ objects; this token is made first in the
+// export. It stays preserved until R's error has resumed (END_RCPP releases it) or,
+// without a jump, until the destructor. It serves any number of regions in turn: a
+// region's value is kept in the token (R_UnwindProtect stores it there), so it stays
+// protected only until the next region ends. The caller stores it in a protected
+// result (or a Shield) before it runs another R call.
+//
+// The function under run_protected() must not throw and must hold nothing with a
+// destructor: a C++ exception must not cross R_UnwindProtect's C frames, and an R
+// error skips that function's own frame.
+class UnwindToken {
+public:
+    UnwindToken() {
+        token_ = PROTECT(R_MakeUnwindCont());
+        R_PreserveObject(token_);
+        UNPROTECT(1);
+    }
+    ~UnwindToken() {
+        if (!jumped_) R_ReleaseObject(token_);
+    }
+    UnwindToken(const UnwindToken&) = delete;
+    UnwindToken& operator=(const UnwindToken&) = delete;
+
+    // f() under R_UnwindProtect (a region). Its value is kept in the token until the
+    // next region ends.
+    template <typename F>
+    SEXP run_protected(F& f) {
+        Jump jump;
+        if (setjmp(jump.buf)) {
+            jumped_ = true;
+            throw Rcpp::LongjumpException(token_);
+        }
+        return R_UnwindProtect(&call<F>, &f, &jump_back, &jump, token_);
+    }
+
+private:
+    struct Jump { std::jmp_buf buf; };
+    template <typename F>
+    static SEXP call(void* f) { return (*static_cast<F*>(f))(); }
+    // R calls this once the region is left; after an R error, back to run_protected()
+    static void jump_back(void* data, Rboolean jump) {
+        if (jump) std::longjmp(static_cast<Jump*>(data)->buf, 1);
+    }
+
+    SEXP token_;
+    bool jumped_ = false;
+};
+
+// The attributes a collected column's vector gets with it.
+enum class Shape { Plain, Integer64, Date, Posixct, DifftimeSecs, DifftimeDays, Factor };
+
+static void set_class(SEXP v, const char* cls) {
+    SEXP c = PROTECT(Rf_mkString(cls));
+    Rf_setAttrib(v, R_ClassSymbol, c);
+    UNPROTECT(1);
+}
+
+static void set_string_attr(SEXP v, const char* name, const char* value) {
+    SEXP s = PROTECT(Rf_mkString(value));
+    Rf_setAttrib(v, Rf_install(name), s);
+    UNPROTECT(1);
+}
+
+// A vector of `type` and `n` elements with the attributes of `shape` (`levels`: a
+// factor's, protected by the caller), made in one region. Its elements are not
+// initialised, except a list's (NULL) and a character vector's (""). Held by the
+// token until the next region: store it at once.
+static SEXP new_vector(UnwindToken& token, SEXPTYPE type, R_xlen_t n, Shape shape,
+                       SEXP levels = R_NilValue) {
+    auto make = [=]() -> SEXP {
+        SEXP v = PROTECT(Rf_allocVector(type, n));
+        switch (shape) {
+            case Shape::Plain:
+                break;
+            case Shape::Integer64:
+                set_class(v, "integer64");
+                break;
+            case Shape::Date:
+                set_class(v, "Date");
+                break;
+            case Shape::Posixct: {
+                SEXP c = PROTECT(Rf_allocVector(STRSXP, 2));
+                SET_STRING_ELT(c, 0, Rf_mkChar("POSIXct"));
+                SET_STRING_ELT(c, 1, Rf_mkChar("POSIXt"));
+                Rf_setAttrib(v, R_ClassSymbol, c);
+                UNPROTECT(1);
+                set_string_attr(v, "tzone", "UTC");
+                break;
+            }
+            case Shape::DifftimeSecs:
+            case Shape::DifftimeDays:
+                set_class(v, "difftime");
+                set_string_attr(v, "units", shape == Shape::DifftimeSecs ? "secs" : "days");
+                break;
+            case Shape::Factor:
+                Rf_setAttrib(v, R_LevelsSymbol, levels);
+                set_class(v, "factor");
+                break;
+        }
+        UNPROTECT(1);
+        return v;
+    };
+    return token.run_protected(make);
+}
+
+// Where a converter puts its column: element `idx` of the protected result list
+// `owner`. The vector is stored there as soon as its region ends, which is what
+// protects it from then on.
+struct Slot {
+    UnwindToken& token;
+    SEXP owner;
+    R_xlen_t idx;
+
+    SEXP make(SEXPTYPE type, R_xlen_t n, Shape shape = Shape::Plain,
+              SEXP levels = R_NilValue) const {
+        SEXP v = new_vector(token, type, n, shape, levels);
+        SET_VECTOR_ELT(owner, idx, v);   // no R call between the region and here
+        return v;
+    }
+    // the column cannot be held in R: its element stays NULL
+    void clear() const { SET_VECTOR_ELT(owner, idx, R_NilValue); }
+};
+
+// The data of an R vector of Elt (a logical's are ints).
+template <typename Elt> static Elt* vec_data(SEXP v);
+template <> inline double* vec_data<double>(SEXP v) { return REAL(v); }
+template <> inline int* vec_data<int>(SEXP v) {
+    return TYPEOF(v) == LGLSXP ? LOGICAL(v) : INTEGER(v);
+}
+
+// A fixed-width column of T as an R vector of type `type` (elements of Elt), `na`
+// for nulls. `download(dev, n, dst)` fills the values (download_copy /
+// download_convert).
+template <typename T, typename Elt, typename Download>
+static void fixed_to_r(const cudf::column_view& col, const Slot& slot, SEXPTYPE type,
+                       Shape shape, Elt na, Download download) {
     const size_type n = col.size();
-    Vec result(Rcpp::no_init(n));
-    if (n == 0) return result;
-    auto* dst = result.begin();
+    SEXP result = slot.make(type, n, shape);
+    if (n == 0) return;
+    Elt* dst = vec_data<Elt>(result);
     download(col.data<T>(), n, dst);
     HostValidity v(col);
     v.for_each_null(n, [dst, na](size_type i) { dst[i] = na; });
-    return result;
 }
 
 // ... to an R double vector, divided by `scale`.
 template <typename T>
-static NumericVector fixed_to_numeric(const cudf::column_view& col, double scale) {
-    return fixed_to_r<T, NumericVector>(col, NA_REAL, [scale](const T* dev, size_type n, double* dst) {
+static void fixed_to_numeric(const cudf::column_view& col, const Slot& slot, double scale,
+                             Shape shape = Shape::Plain) {
+    fixed_to_r<T, double>(col, slot, REALSXP, shape, NA_REAL,
+                          [scale](const T* dev, size_type n, double* dst) {
         download_convert(dev, n, dst, [scale](T x) { return static_cast<double>(x) / scale; });
     });
 }
 
 // ... BOOL8 to an R logical vector.
-static LogicalVector bool_to_r(const cudf::column_view& col) {
-    return fixed_to_r<int8_t, LogicalVector>(
-        col, NA_LOGICAL, [](const int8_t* dev, size_type n, int* dst) {
-            download_convert(dev, n, dst, [](int8_t b) { return b ? TRUE : FALSE; });
-        });
+static void bool_to_r(const cudf::column_view& col, const Slot& slot) {
+    fixed_to_r<int8_t, int>(col, slot, LGLSXP, Shape::Plain, NA_LOGICAL,
+                            [](const int8_t* dev, size_type n, int* dst) {
+        download_convert(dev, n, dst, [](int8_t b) { return b ? TRUE : FALSE; });
+    });
 }
 
 // Fill `result` from a strings view whose offsets child is OffT wide: rows
 // [offset(), offset() + n] of the offsets, chars from the first offset on. The
 // offsets come down first; the characters then stream through the staging pool
 // and each string is made as soon as its last byte has arrived (one that spans
-// chunks is assembled in `carry`).
+// chunks is assembled in `carry`). The strings of one chunk are made in one region of
+// `token` (see UnwindToken); what can throw is done outside it.
 template <typename OffT>
-static void fill_strings(const cudf::column_view& col, CharacterVector& result) {
+static void fill_strings(const cudf::column_view& col, SEXP result, UnwindToken& token) {
     const size_type n = col.size();
     cudf::strings_column_view sv(col);
     auto offsets_col = sv.offsets();
@@ -550,6 +731,23 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
     HostValidity v(col);
     const bool nulls = v.any();
 
+    // cudf caps one string at size_type, which is R's limit too, but a string past
+    // INT_MAX is possible with 64-bit offsets. The first such non-null row is found
+    // here, on the host offsets, because a region may not throw: the download stops
+    // at it (every earlier row is made first, so an earlier NUL byte is still the
+    // error) and the error is raised outside the region.
+    size_type too_long = -1;
+    if (total_chars > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        for (size_type i = 0; i < n; ++i) {
+            if (static_cast<int64_t>(off[i + 1]) - static_cast<int64_t>(off[i]) >
+                    static_cast<int64_t>(std::numeric_limits<int>::max()) &&
+                !(nulls && v.is_null(i))) {
+                too_long = i;
+                break;
+            }
+        }
+    }
+
     // A short string repeated (the common case) skips Rf_mkCharLenCE's hash and
     // lookup: a direct-mapped cache keyed by the bytes (<= 16) hands back the
     // CHARSXP made for them last time. Every cached CHARSXP is in `result`, so it
@@ -560,12 +758,8 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
     struct Entry { uint64_t k0 = 0, k1 = 0; SEXP s = nullptr; const char* cp = nullptr; uint32_t len = 0; };
     std::unique_ptr<Entry[]> cache(n >= 1024 ? new Entry[2048] : nullptr);
 
-    // cudf caps one string at size_type, which is R's limit too
     auto emit = [&](size_type i, const char* p, size_t len, bool slack) {
         if (len == 0) return;   // the vector starts as ""
-        if (len > static_cast<size_t>(std::numeric_limits<int>::max())) {
-            Rcpp::stop("a string is too long for R");
-        }
         // The two cached cases are written out: sharing their lookup makes every
         // string column's download 6% slower.
         if (cache && len <= 16) {
@@ -627,23 +821,37 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
     staging::download_chunks(sv.chars_begin(cudf::get_default_stream()) + base, total_chars, 1,
         [&](const char* buf, size_t c0, size_t nb) {
             const size_t c1 = c0 + nb;
-            while (row < n) {
-                const size_t e = static_cast<size_t>(static_cast<int64_t>(off[row + 1]) - base);
-                if (e > c1) break;
-                // a null row's bytes (libcudf allows them) are never made into a string
-                const bool null_row = nulls && v.is_null(row);
-                if (s >= c0) {
-                    if (!null_row) emit(row, buf + (s - c0), e - s, true);
-                } else {
-                    if (!null_row) {
-                        carry.insert(carry.end(), buf, buf + (e - c0));
+            // The string begun in an earlier chunk, if it ends in this one, is
+            // completed in `carry` here: vector::insert may throw.
+            bool completes = false;
+            if (row < n && row != too_long && s < c0 &&
+                static_cast<size_t>(static_cast<int64_t>(off[row + 1]) - base) <= c1) {
+                completes = true;
+                if (!(nulls && v.is_null(row))) {
+                    const size_t e = static_cast<size_t>(static_cast<int64_t>(off[row + 1]) - base);
+                    carry.insert(carry.end(), buf, buf + (e - c0));
+                }
+            }
+            // R's calls and plain loops only (see UnwindToken)
+            auto make_rows = [&]() -> SEXP {
+                while (row < n && row != too_long) {
+                    const size_t e = static_cast<size_t>(static_cast<int64_t>(off[row + 1]) - base);
+                    if (e > c1) break;
+                    // a null row's bytes (libcudf allows them) are never made into a string
+                    const bool null_row = nulls && v.is_null(row);
+                    if (s >= c0) {
+                        if (!null_row) emit(row, buf + (s - c0), e - s, true);
+                    } else if (!null_row) {
                         emit(row, carry.data(), carry.size(), false);
                     }
-                    carry.clear();
+                    s = e;
+                    ++row;
                 }
-                s = e;
-                ++row;
-            }
+                return R_NilValue;
+            };
+            token.run_protected(make_rows);
+            if (completes) carry.clear();
+            if (row == too_long) Rcpp::stop("a string is too long for R");
             if (row < n && s < c1) {
                 // the string in progress: keep what has arrived of it
                 const size_t from = std::max(s, c0);
@@ -655,11 +863,11 @@ static void fill_strings(const cudf::column_view& col, CharacterVector& result) 
 
 // Fill `result` from a strings view, each row's string looked up on its own; either
 // offset width.
-static void fill_text(const cudf::column_view& col, CharacterVector& result) {
+static void fill_text(const cudf::column_view& col, SEXP result, UnwindToken& token) {
     if (col.child(0).type().id() == type_id::INT64) {
-        fill_strings<int64_t>(col, result);
+        fill_strings<int64_t>(col, result, token);
     } else {
-        fill_strings<int32_t>(col, result);
+        fill_strings<int32_t>(col, result, token);
     }
 }
 
@@ -667,59 +875,6 @@ static void fill_text(const cudf::column_view& col, CharacterVector& result) {
 // (the share of the non-null rows; test hook gpu_collect_text_max_share()). A value
 // >= 1 forces the route: the estimate is not made. A value <= 0 never takes it.
 static std::atomic<double> g_collect_text_max_share{0.7};
-
-// R_UnwindProtect() with a continuation token made in advance.
-//
-// The route holds a device dictionary while R makes the keys' strings. An R error
-// there (R out of memory) is a longjmp, which skips C++ destructors: the dictionary
-// would stay allocated for the session. So every R allocation made while it is held
-// runs under run_protected(), where R_UnwindProtect stops the longjmp and this frame throws
-// it on as Rcpp::LongjumpException: the C++ frames above unwind (the dictionary is
-// freed) and Rcpp's END_RCPP resumes R's error. Rcpp::unwindProtect() does the same
-// but makes its token, itself an R allocation, on entry, while the dictionary would
-// be held; this token is made before the encode. It stays preserved until R's error
-// has resumed (END_RCPP releases it) or, without a jump, until the destructor.
-//
-// The function under run_protected() must not throw and must hold nothing with a
-// destructor: a C++ exception must not cross R_UnwindProtect's C frames, and an R
-// error skips that function's own frame.
-class UnwindToken {
-public:
-    UnwindToken() {
-        token_ = PROTECT(R_MakeUnwindCont());
-        R_PreserveObject(token_);
-        UNPROTECT(1);
-    }
-    ~UnwindToken() {
-        if (!jumped_) R_ReleaseObject(token_);
-    }
-    UnwindToken(const UnwindToken&) = delete;
-    UnwindToken& operator=(const UnwindToken&) = delete;
-
-    // f() under R_UnwindProtect, once per token. Its value is kept in the token, so it
-    // stays protected while the token lives.
-    template <typename F>
-    SEXP run_protected(F& f) {
-        Jump jump;
-        if (setjmp(jump.buf)) {
-            jumped_ = true;
-            throw Rcpp::LongjumpException(token_);
-        }
-        return R_UnwindProtect(&call<F>, &f, &jump_back, &jump, token_);
-    }
-
-private:
-    struct Jump { std::jmp_buf buf; };
-    template <typename F>
-    static SEXP call(void* f) { return (*static_cast<F*>(f))(); }
-    // R calls this once the region is left; after an R error, back to run_protected()
-    static void jump_back(void* data, Rboolean jump) {
-        if (jump) std::longjmp(static_cast<Jump*>(data)->buf, 1);
-    }
-
-    SEXP token_;
-    bool jumped_ = false;
-};
 
 // Fill `result` from a dictionary with string keys (offsets OffT wide) and INT32
 // indices: every key becomes one CHARSXP and every row a pointer to it. False, with
@@ -734,7 +889,7 @@ private:
 // stream through the staging pool afterwards; that loop allocates no R memory.
 template <typename OffT>
 static bool fill_from_dictionary(const cudf::column_view& dict, UnwindToken& token,
-                                 CharacterVector& result) {
+                                 SEXP result) {
     const cudf::column_view keys = cudf::dictionary_column_view(dict).keys();
     const size_type nkeys = keys.size();
     std::unique_ptr<OffT[]> off(new OffT[static_cast<size_t>(nkeys) + 1]);
@@ -777,7 +932,8 @@ static bool fill_from_dictionary(const cudf::column_view& dict, UnwindToken& tok
         return ks;
     };
     const SEXP key_strings = token.run_protected(make_keys);   // protected by the token
-    // Nothing below allocates R memory, so the pointers stay valid.
+    // Nothing below allocates R memory and no region runs before the function ends, so
+    // the keys stay protected and the pointers stay valid.
     const SEXP* key = STRING_PTR_RO(key_strings);
 
     HostValidity v(dict);
@@ -811,7 +967,7 @@ static bool fill_from_dictionary(const cudf::column_view& dict, UnwindToken& tok
 // route, and cudf's sketch leaves nulls out, so the route is taken when the estimate
 // of distinct values is at most `share` of the non-null rows. A column with no
 // non-null row has nothing to gain and never takes it (unless forced).
-static bool fill_encoded(const cudf::column_view& col, CharacterVector& result) {
+static bool fill_encoded(const cudf::column_view& col, SEXP result, UnwindToken& token) {
     const double share = g_collect_text_max_share.load(std::memory_order_relaxed);
     if (share <= 0) return false;
     try {
@@ -824,7 +980,6 @@ static bool fill_encoded(const cudf::column_view& col, CharacterVector& result) 
     } catch (const std::bad_alloc&) {   // rmm::out_of_memory is one
         return false;
     }
-    UnwindToken token;   // an R allocation: made while the route holds no device memory
     std::unique_ptr<cudf::column> dict;
     try {
         dict = cudf::dictionary::encode(col);
@@ -843,44 +998,34 @@ static bool fill_encoded(const cudf::column_view& col, CharacterVector& result) 
     return true;
 }
 
-// Text of a column: encoded first when it has at least the route's row threshold
-// (sorted_path.hpp) and few distinct values; else every row's string is looked up.
-static CharacterVector text_to_character(const cudf::column_view& col, bool may_encode) {
+// Fill `result`, a character vector of col.size() elements, from a strings column
+// (either offset width, possibly a sliced view): encoded first when `may_encode`, it
+// has at least the route's row threshold (sorted_path.hpp) and few distinct values;
+// else every row's string is looked up. The keys of a dictionary (the levels of a
+// factor) are distinct by definition: the sketch would be pure cost, so they never
+// take the encoded route.
+static void fill_character(const cudf::column_view& col, SEXP result, UnwindToken& token,
+                           bool may_encode) {
     const size_type n = col.size();
-    CharacterVector result(n);
-    if (n == 0) return result;
+    if (n == 0) return;
     if (may_encode && n >= cuplyr::sorted_path::min_rows(cuplyr::sorted_path::Route::CollectText) &&
-        fill_encoded(col, result)) {
-        return result;
+        fill_encoded(col, result, token)) {
+        return;
     }
-    fill_text(col, result);
-    return result;
-}
-
-// Copy string column (either offset width, possibly a sliced view) from GPU to R
-CharacterVector gpu_to_character(const cudf::column_view& col) {
-    return text_to_character(col, true);
-}
-
-// The keys of a dictionary (the levels of a factor) are distinct by definition:
-// the sketch would be pure cost, so they never take the encoded route.
-static CharacterVector keys_to_character(const cudf::column_view& keys) {
-    return text_to_character(keys, false);
+    fill_text(col, result, token);
 }
 
 // INT64 column to a bit64::integer64 vector: the int64 bits in a REALSXP with
 // class "integer64", nulls as INT64_MIN (bit64's NA).
-static SEXP int64_to_bits(const cudf::column_view& col) {
+static void int64_to_bits(const cudf::column_view& col, const Slot& slot) {
     const size_type n = col.size();
-    NumericVector rv(Rcpp::no_init(n));
-    int64_t* dst = reinterpret_cast<int64_t*>(REAL(rv));
+    SEXP rv = slot.make(REALSXP, n, Shape::Integer64);
     if (n > 0) {
+        int64_t* dst = reinterpret_cast<int64_t*>(REAL(rv));
         download_copy<int64_t>(col.data<int64_t>(), n, dst);
         HostValidity v(col);
         v.for_each_null(n, [dst](size_type j) { dst[j] = std::numeric_limits<int64_t>::min(); });
     }
-    rv.attr("class") = "integer64";
-    return rv;
 }
 
 // Rows of a fixed-width column as T (the column's own storage type), honouring
@@ -900,62 +1045,48 @@ static std::vector<T> fetch_fixed(const cudf::column_view& col) {
 
 // The small integer types and UINT32 as the R vector Vec (every value fits
 // exactly), `na` for nulls.
-template <typename T, typename Vec>
-static Vec fetched_to_r(const cudf::column_view& col, typename Vec::stored_type na) {
+template <typename T, typename Elt>
+static void fetched_to_r(const cudf::column_view& col, const Slot& slot, SEXPTYPE type, Elt na) {
     const size_type n = col.size();
     std::vector<T> v = fetch_fixed<T>(col);
-    Vec rv(n);
-    for (size_type j = 0; j < n; ++j) rv[j] = static_cast<typename Vec::stored_type>(v[j]);
+    Elt* dst = vec_data<Elt>(slot.make(type, n));
+    for (size_type j = 0; j < n; ++j) dst[j] = static_cast<Elt>(v[j]);
     HostValidity hv(col);
     if (hv.any()) {
-        for (size_type j = 0; j < n; ++j) if (hv.is_null(j)) rv[j] = na;
+        for (size_type j = 0; j < n; ++j) if (hv.is_null(j)) dst[j] = na;
     }
-    return rv;
 }
 
 // UINT64 to integer64 bits; a value past INT64_MAX has no integer64 form, so
-// the column is reported unholdable (NULL) rather than wrapped.
-static SEXP uint64_to_bits(const cudf::column_view& col) {
+// the column is reported unholdable (false) rather than wrapped.
+static bool uint64_to_bits(const cudf::column_view& col, const Slot& slot) {
     const size_type n = col.size();
     std::vector<uint64_t> v = fetch_fixed<uint64_t>(col);
     HostValidity hv(col);
-    NumericVector rv(n);
-    int64_t* dst = reinterpret_cast<int64_t*>(REAL(rv));
+    int64_t* dst = reinterpret_cast<int64_t*>(REAL(slot.make(REALSXP, n, Shape::Integer64)));
     const uint64_t max = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
     for (size_type j = 0; j < n; ++j) {
         if (hv.any() && hv.is_null(j)) {
             dst[j] = std::numeric_limits<int64_t>::min();
         } else if (v[j] > max) {
-            return R_NilValue;
+            slot.clear();
+            return false;
         } else {
             dst[j] = static_cast<int64_t>(v[j]);
         }
     }
-    rv.attr("class") = "integer64";
-    return rv;
-}
-
-static SEXP as_posixct(NumericVector rv) {
-    rv.attr("class") = CharacterVector::create("POSIXct", "POSIXt");
-    rv.attr("tzone") = "UTC";
-    return rv;
-}
-
-static SEXP as_difftime(NumericVector rv, const char* units) {
-    rv.attr("class") = "difftime";
-    rv.attr("units") = units;
-    return rv;
+    return true;
 }
 
 // TIMESTAMP_NANOSECONDS to POSIXct seconds. Whole seconds and the remainder are
 // divided apart so a 19-digit epoch loses nothing before the final addition;
 // `lossy` is set when a value is not a whole microsecond (a double cannot hold
 // the rest at current epochs).
-static SEXP timestamp_ns_to_r(const cudf::column_view& col, bool& lossy) {
+static void timestamp_ns_to_r(const cudf::column_view& col, const Slot& slot, bool& lossy) {
     const size_type n = col.size();
     std::vector<int64_t> v = fetch_fixed<int64_t>(col);
     HostValidity hv(col);
-    NumericVector rv(n);
+    double* rv = REAL(slot.make(REALSXP, n, Shape::Posixct));
     for (size_type j = 0; j < n; ++j) {
         if (hv.any() && hv.is_null(j)) { rv[j] = NA_REAL; continue; }
         const int64_t sec = v[j] / 1000000000;
@@ -963,23 +1094,22 @@ static SEXP timestamp_ns_to_r(const cudf::column_view& col, bool& lossy) {
         rv[j] = static_cast<double>(sec) + static_cast<double>(rem) / 1e9;
         if (v[j] % 1000 != 0) lossy = true;
     }
-    return as_posixct(rv);
 }
 
 // DURATION_SECONDS..NANOSECONDS to difftime in seconds (R has no sub-second
 // unit); `lossy` when a tick count is past 2^53.
-static SEXP duration_to_r(const cudf::column_view& col, double ticks_per_sec, bool& lossy) {
+static void duration_to_r(const cudf::column_view& col, const Slot& slot,
+                          double ticks_per_sec, bool& lossy) {
     const size_type n = col.size();
     std::vector<int64_t> v = fetch_fixed<int64_t>(col);
     HostValidity hv(col);
     const int64_t lim = static_cast<int64_t>(1) << 53;
-    NumericVector rv(n);
+    double* rv = REAL(slot.make(REALSXP, n, Shape::DifftimeSecs));
     for (size_type j = 0; j < n; ++j) {
         if (hv.any() && hv.is_null(j)) { rv[j] = NA_REAL; continue; }
         if (v[j] > lim || v[j] < -lim) lossy = true;
         rv[j] = static_cast<double>(v[j]) / ticks_per_sec;
     }
-    return as_difftime(rv, "secs");
 }
 
 static const double kPow10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
@@ -1023,22 +1153,25 @@ static bool decimal_to_double(__int128_t x, int scale, double& out, bool& lossy)
     return true;
 }
 
-// DECIMAL32/64/128 (rep type Rep) to double; NULL when a value is beyond the
-// double range.
+// DECIMAL32/64/128 (rep type Rep) to double; false (the slot cleared) when a value is
+// beyond the double range.
 template <typename Rep>
-static SEXP decimal_to_r(const cudf::column_view& col, bool& lossy) {
+static bool decimal_to_r(const cudf::column_view& col, const Slot& slot, bool& lossy) {
     const size_type n = col.size();
     std::vector<Rep> v = fetch_fixed<Rep>(col);
     HostValidity hv(col);
     const int scale = static_cast<int>(col.type().scale());
-    NumericVector rv(n);
+    double* rv = REAL(slot.make(REALSXP, n));
     for (size_type j = 0; j < n; ++j) {
         if (hv.any() && hv.is_null(j)) { rv[j] = NA_REAL; continue; }
         double d;
-        if (!decimal_to_double(static_cast<__int128_t>(v[j]), scale, d, lossy)) return R_NilValue;
+        if (!decimal_to_double(static_cast<__int128_t>(v[j]), scale, d, lossy)) {
+            slot.clear();
+            return false;
+        }
         rv[j] = d;
     }
-    return rv;
+    return true;
 }
 
 // A DECIMAL32/64/128 column as a FLOAT64 device column, through the same
@@ -1047,32 +1180,32 @@ static SEXP decimal_to_r(const cudf::column_view& col, bool& lossy) {
 // a value is beyond the double range. R raises both conditions.
 std::unique_ptr<cudf::column> decimal_to_f64_column(const cudf::column_view& col,
                                                     bool& lossy, bool& overflow) {
-    SEXP r = R_NilValue;
+    UnwindToken token;   // see the rules above: made before any C++ object of this function
+    Rcpp::Shield<SEXP> holder(new_vector(token, VECSXP, 1, Shape::Plain));
+    const Slot slot{token, holder, 0};
+    bool held = false;
     switch (col.type().id()) {
-        case type_id::DECIMAL32: r = decimal_to_r<int32_t>(col, lossy); break;
-        case type_id::DECIMAL64: r = decimal_to_r<int64_t>(col, lossy); break;
-        default: r = decimal_to_r<__int128_t>(col, lossy); break;
+        case type_id::DECIMAL32: held = decimal_to_r<int32_t>(col, slot, lossy); break;
+        case type_id::DECIMAL64: held = decimal_to_r<int64_t>(col, slot, lossy); break;
+        default: held = decimal_to_r<__int128_t>(col, slot, lossy); break;
     }
-    if (r == R_NilValue) {
+    if (!held) {
         overflow = true;
         return cudf::make_numeric_column(data_type{type_id::FLOAT64}, col.size(),
                                          mask_state::ALL_NULL);
     }
-    Rcpp::NumericVector v(r);
+    Rcpp::NumericVector v(VECTOR_ELT(holder, 0));
     return numeric_to_gpu(v);
 }
 
 // The codes (index + 1, NA where the row is null) of a dictionary column whose
-// index child is stored as T.
+// index child is stored as T, written to `dst` (col.size() ints).
 template <typename T>
-static IntegerVector dictionary_codes(const cudf::column_view& col) {
+static void dictionary_codes(const cudf::column_view& col, int* dst) {
     const size_type n = col.size();
     // the indices child at the parent's offset (indices() does not apply it)
     const cudf::column_view& ic = col.child(0);
     cudf::column_view iv(ic.type(), n, ic.head(), nullptr, 0, col.offset() + ic.offset());
-    IntegerVector codes(Rcpp::no_init(n));
-    if (n == 0) return codes;
-    int* dst = INTEGER(codes);
     download_convert<T, int>(iv.data<T>(), n, dst,
                              [](T x) {
                                  // unsigned: a garbage index under a null row must not overflow
@@ -1080,134 +1213,181 @@ static IntegerVector dictionary_codes(const cudf::column_view& col) {
                              });
     HostValidity hv(col);
     hv.for_each_null(n, [dst](size_type j) { dst[j] = NA_INTEGER; });
-    return codes;
 }
 
 // A dictionary with string keys to a factor (levels = every key in key order,
 // code = index + 1), whatever integer type the indices have. Other key types are
-// unholdable (NULL). Whether there are keys to read is a property of the column,
-// not of its size: a zero-row view keeps its levels. An empty dictionary built
-// without children has none.
-static SEXP dictionary_to_factor(const cudf::column_view& col) {
+// unholdable (false, the slot left NULL). Whether there are keys to read is a
+// property of the column, not of its size: a zero-row view keeps its levels. An empty
+// dictionary built without children has none.
+static bool dictionary_to_factor(const cudf::column_view& col, const Slot& slot) {
     const size_type n = col.size();
-    CharacterVector levels(0);
-    IntegerVector codes(n);
+    size_type nkeys = 0;
+    cudf::column_view keys;
+    type_id index_type = type_id::INT32;
     if (col.num_children() == 2) {
         cudf::dictionary_column_view dv(col);
-        if (dv.keys().type().id() != type_id::STRING) return R_NilValue;
-        const type_id index_type = col.child(0).type().id();
+        keys = dv.keys();
+        if (keys.type().id() != type_id::STRING) return false;
+        index_type = col.child(0).type().id();
         if ((index_type == type_id::INT64 || index_type == type_id::UINT32 ||
              index_type == type_id::UINT64) &&
-            dv.keys().size() >= std::numeric_limits<int32_t>::max()) {
-            return R_NilValue;  // codes are R integers
+            keys.size() >= std::numeric_limits<int32_t>::max()) {
+            return false;  // codes are R integers
         }
-        levels = keys_to_character(dv.keys());
         switch (index_type) {
-            case type_id::INT8:   codes = dictionary_codes<int8_t>(col); break;
-            case type_id::INT16:  codes = dictionary_codes<int16_t>(col); break;
-            case type_id::INT32:  codes = dictionary_codes<int32_t>(col); break;
-            case type_id::INT64:  codes = dictionary_codes<int64_t>(col); break;
-            case type_id::UINT8:  codes = dictionary_codes<uint8_t>(col); break;
-            case type_id::UINT16: codes = dictionary_codes<uint16_t>(col); break;
-            case type_id::UINT32: codes = dictionary_codes<uint32_t>(col); break;
-            case type_id::UINT64: codes = dictionary_codes<uint64_t>(col); break;
+            case type_id::INT8: case type_id::INT16: case type_id::INT32: case type_id::INT64:
+            case type_id::UINT8: case type_id::UINT16: case type_id::UINT32: case type_id::UINT64:
+                break;
             default:
-                return R_NilValue;
+                return false;
         }
+        nkeys = keys.size();
     } else if (n > 0) {
-        return R_NilValue;
+        return false;
     }
-    codes.attr("levels") = levels;
-    codes.attr("class") = "factor";
-    return codes;
+    Rcpp::Shield<SEXP> levels(new_vector(slot.token, STRSXP, nkeys, Shape::Plain));
+    if (nkeys > 0) fill_character(keys, levels, slot.token, false);
+    int* codes = INTEGER(slot.make(INTSXP, n, Shape::Factor, levels));
+    if (n == 0) return true;
+    switch (index_type) {
+        case type_id::INT8:   dictionary_codes<int8_t>(col, codes); break;
+        case type_id::INT16:  dictionary_codes<int16_t>(col, codes); break;
+        case type_id::INT32:  dictionary_codes<int32_t>(col, codes); break;
+        case type_id::INT64:  dictionary_codes<int64_t>(col, codes); break;
+        case type_id::UINT8:  dictionary_codes<uint8_t>(col, codes); break;
+        case type_id::UINT16: dictionary_codes<uint16_t>(col, codes); break;
+        case type_id::UINT32: dictionary_codes<uint32_t>(col, codes); break;
+        default:              dictionary_codes<uint64_t>(col, codes); break;
+    }
+    return true;
 }
 
-// One column to its R vector; the single converter behind gpu_collect(),
-// gpu_collect_slice() and gpu_head(). R_NilValue means the column cannot be held
-// in R (a LIST, a value past INT64_MAX, ...); `lossy` is set when values were
-// rounded. The conditions themselves are raised on the R side (collect_frame()).
-static SEXP collect_column(const cudf::column_view& col, bool& lossy) {
+// One column to its R vector, stored in `slot`; the single converter behind
+// gpu_collect(), gpu_collect_slice() and gpu_head(). False, with the slot NULL, means
+// the column cannot be held in R (a LIST, a value past INT64_MAX, ...); `lossy` is
+// set when values were rounded. The conditions themselves are raised on the R side
+// (collect_frame()).
+static bool collect_column(const cudf::column_view& col, bool& lossy, const Slot& slot) {
     switch (col.type().id()) {
         case type_id::FLOAT64:
-            return fixed_to_r<double, NumericVector>(col, NA_REAL, download_copy<double>);
+            fixed_to_r<double, double>(col, slot, REALSXP, Shape::Plain, NA_REAL,
+                                       download_copy<double>);
+            return true;
         case type_id::FLOAT32:
-            return fixed_to_numeric<float>(col, 1.0);
+            fixed_to_numeric<float>(col, slot, 1.0);
+            return true;
         case type_id::INT32:
-            return fixed_to_r<int32_t, IntegerVector>(col, NA_INTEGER, download_copy<int32_t>);
+            fixed_to_r<int32_t, int>(col, slot, INTSXP, Shape::Plain, NA_INTEGER,
+                                     download_copy<int32_t>);
+            return true;
         case type_id::BOOL8:
-            return bool_to_r(col);
+            bool_to_r(col, slot);
+            return true;
         case type_id::INT64:
-            return int64_to_bits(col);
-        case type_id::TIMESTAMP_DAYS: {
-            NumericVector rv = fixed_to_numeric<int32_t>(col, 1.0);
-            rv.attr("class") = "Date";
-            return rv;
-        }
+            int64_to_bits(col, slot);
+            return true;
+        case type_id::TIMESTAMP_DAYS:
+            fixed_to_numeric<int32_t>(col, slot, 1.0, Shape::Date);
+            return true;
         case type_id::TIMESTAMP_MICROSECONDS:
-            return as_posixct(fixed_to_numeric<int64_t>(col, 1e6));
+            fixed_to_numeric<int64_t>(col, slot, 1e6, Shape::Posixct);
+            return true;
         case type_id::STRING:
-            return gpu_to_character(col);
+            fill_character(col, slot.make(STRSXP, col.size()), slot.token, true);
+            return true;
         case type_id::INT8:
-            return fetched_to_r<int8_t, IntegerVector>(col, NA_INTEGER);
+            fetched_to_r<int8_t, int>(col, slot, INTSXP, NA_INTEGER);
+            return true;
         case type_id::INT16:
-            return fetched_to_r<int16_t, IntegerVector>(col, NA_INTEGER);
+            fetched_to_r<int16_t, int>(col, slot, INTSXP, NA_INTEGER);
+            return true;
         case type_id::UINT8:
-            return fetched_to_r<uint8_t, IntegerVector>(col, NA_INTEGER);
+            fetched_to_r<uint8_t, int>(col, slot, INTSXP, NA_INTEGER);
+            return true;
         case type_id::UINT16:
-            return fetched_to_r<uint16_t, IntegerVector>(col, NA_INTEGER);
+            fetched_to_r<uint16_t, int>(col, slot, INTSXP, NA_INTEGER);
+            return true;
         case type_id::UINT32:
-            return fetched_to_r<uint32_t, NumericVector>(col, NA_REAL);
+            fetched_to_r<uint32_t, double>(col, slot, REALSXP, NA_REAL);
+            return true;
         case type_id::UINT64:
-            return uint64_to_bits(col);
+            return uint64_to_bits(col, slot);
         case type_id::TIMESTAMP_SECONDS:
-            return as_posixct(fixed_to_numeric<int64_t>(col, 1.0));
+            fixed_to_numeric<int64_t>(col, slot, 1.0, Shape::Posixct);
+            return true;
         case type_id::TIMESTAMP_MILLISECONDS:
-            return as_posixct(fixed_to_numeric<int64_t>(col, 1e3));
+            fixed_to_numeric<int64_t>(col, slot, 1e3, Shape::Posixct);
+            return true;
         case type_id::TIMESTAMP_NANOSECONDS:
-            return timestamp_ns_to_r(col, lossy);
+            timestamp_ns_to_r(col, slot, lossy);
+            return true;
         case type_id::DURATION_DAYS:
-            return as_difftime(fixed_to_numeric<int32_t>(col, 1.0), "days");
+            fixed_to_numeric<int32_t>(col, slot, 1.0, Shape::DifftimeDays);
+            return true;
         case type_id::DURATION_SECONDS:
-            return duration_to_r(col, 1.0, lossy);
+            duration_to_r(col, slot, 1.0, lossy);
+            return true;
         case type_id::DURATION_MILLISECONDS:
-            return duration_to_r(col, 1e3, lossy);
+            duration_to_r(col, slot, 1e3, lossy);
+            return true;
         case type_id::DURATION_MICROSECONDS:
-            return duration_to_r(col, 1e6, lossy);
+            duration_to_r(col, slot, 1e6, lossy);
+            return true;
         case type_id::DURATION_NANOSECONDS:
-            return duration_to_r(col, 1e9, lossy);
+            duration_to_r(col, slot, 1e9, lossy);
+            return true;
         case type_id::DECIMAL32:
-            return decimal_to_r<int32_t>(col, lossy);
+            return decimal_to_r<int32_t>(col, slot, lossy);
         case type_id::DECIMAL64:
-            return decimal_to_r<int64_t>(col, lossy);
+            return decimal_to_r<int64_t>(col, slot, lossy);
         case type_id::DECIMAL128:
-            return decimal_to_r<__int128_t>(col, lossy);
+            return decimal_to_r<__int128_t>(col, slot, lossy);
         case type_id::DICTIONARY32:
-            return dictionary_to_factor(col);
+            return dictionary_to_factor(col, slot);
         default:
-            return R_NilValue;
+            return false;
     }
 }
 
-static List collect_view(const cudf::table_view& view, CharacterVector col_names) {
-    int nrow = view.num_rows();
-    int ncol = view.num_columns();
+// The data.frame of the table's columns; `names` is the caller's (a .Call argument,
+// protected). Everything R makes goes through `token` (see the rules above).
+static SEXP collect_view(const cudf::table_view& view, SEXP names, UnwindToken& token) {
+    const int nrow = view.num_rows();
+    const int ncol = view.num_columns();
+    if (TYPEOF(names) != STRSXP) Rcpp::stop("`col_names` must be a character vector");
 
-    List result(ncol);
+    Rcpp::Shield<SEXP> result(new_vector(token, VECSXP, ncol, Shape::Plain));
     std::vector<int> lossy_cols, unholdable_cols;  // 1-based
     for (int i = 0; i < ncol; ++i) {
         bool lossy = false;
-        SEXP col = collect_column(view.column(i), lossy);
-        if (col == R_NilValue) unholdable_cols.push_back(i + 1);
+        const Slot slot{token, result, i};
+        if (!collect_column(view.column(i), lossy, slot)) unholdable_cols.push_back(i + 1);
         if (lossy) lossy_cols.push_back(i + 1);
-        result[i] = col;
     }
 
-    result.names() = col_names;
-    // collect_frame() turns these into the classed warning / error
-    if (!lossy_cols.empty()) result.attr("cuplyr_lossy") = Rcpp::wrap(lossy_cols);
-    if (!unholdable_cols.empty()) result.attr("cuplyr_unholdable") = Rcpp::wrap(unholdable_cols);
-    result.attr("class") = "data.frame";
-    result.attr("row.names") = IntegerVector::create(NA_INTEGER, -nrow);
+    // The attributes, in one region. collect_frame() turns the first two into the
+    // classed warning / error.
+    auto finish = [&]() -> SEXP {
+        Rf_setAttrib(result, R_NamesSymbol, names);
+        const std::vector<int>* cols[2] = {&lossy_cols, &unholdable_cols};
+        const char* attrs[2] = {"cuplyr_lossy", "cuplyr_unholdable"};
+        for (int k = 0; k < 2; ++k) {
+            if (cols[k]->empty()) continue;
+            SEXP idx = PROTECT(Rf_allocVector(INTSXP, static_cast<R_xlen_t>(cols[k]->size())));
+            std::copy(cols[k]->begin(), cols[k]->end(), INTEGER(idx));
+            Rf_setAttrib(result, Rf_install(attrs[k]), idx);
+            UNPROTECT(1);
+        }
+        set_class(result, "data.frame");
+        SEXP rn = PROTECT(Rf_allocVector(INTSXP, 2));
+        INTEGER(rn)[0] = NA_INTEGER;
+        INTEGER(rn)[1] = -nrow;
+        Rf_setAttrib(result, R_RowNamesSymbol, rn);
+        UNPROTECT(1);
+        return R_NilValue;
+    };
+    token.run_protected(finish);
     return result;
 }
 
@@ -1264,16 +1444,17 @@ bool gpu_table_gone(SEXP xptr) {
     return TYPEOF(xptr) == EXTPTRSXP && R_ExternalPtrAddr(xptr) == nullptr;
 }
 
-// [[Rcpp::export]]
-List gpu_head(SEXP xptr, int n, CharacterVector col_names) {
+// The first `n` rows (what print() shows). See the rules above the download code for
+// why the arguments are SEXPs and rng = false.
+// [[Rcpp::export(rng = false)]]
+SEXP gpu_head(SEXP xptr, int n, SEXP col_names) {
     using namespace cuplyr;
-
-    Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    cudf::table_view view = get_table_view(ptr);
+    UnwindToken token;   // first: before any C++ object exists
+    cudf::table_view view = get_table_view_raw(xptr);
 
     int nrow = std::min(static_cast<int>(view.num_rows()), n);
     auto parts = cudf::slice(view, {0, nrow});
-    return collect_view(parts[0], col_names);
+    return collect_view(parts[0], col_names, token);
 }
 
 // Test hook: width in bits of a STRING column's offsets child (64L / 32L), NA for
@@ -1434,23 +1615,25 @@ SEXP df_to_gpu(DataFrame df) {
     return out;
 }
 
-// [[Rcpp::export]]
-List gpu_collect(SEXP xptr, CharacterVector col_names) {
+// The whole table as a data.frame (collect(), pull()). The rules above the download
+// code apply: SEXP arguments, no named XPtr, a token made first, rng = false.
+// [[Rcpp::export(rng = false)]]
+SEXP gpu_collect(SEXP xptr, SEXP col_names) {
     using namespace cuplyr;
-    Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    return collect_view(get_table_view(ptr), col_names);
+    UnwindToken token;
+    return collect_view(get_table_view_raw(xptr), col_names, token);
 }
 
 // Test hook: gpu_collect() of the rows [begin, end) of a zero-copy cudf::slice()
 // view (0-based, end exclusive).
-// [[Rcpp::export]]
-List gpu_collect_slice(SEXP xptr, CharacterVector col_names, int begin, int end) {
+// [[Rcpp::export(rng = false)]]
+SEXP gpu_collect_slice(SEXP xptr, SEXP col_names, int begin, int end) {
     using namespace cuplyr;
-    Rcpp::XPtr<GpuTablePtr> ptr(xptr);
-    cudf::table_view view = get_table_view(ptr);
+    UnwindToken token;
+    cudf::table_view view = get_table_view_raw(xptr);
     if (begin < 0 || end < begin || end > view.num_rows()) Rcpp::stop("slice bounds out of range");
     auto parts = cudf::slice(view, {begin, end});
-    return collect_view(parts[0], col_names);
+    return collect_view(parts[0], col_names, token);
 }
 
 // The factor of 1-based `codes` over `levels` (a character vector), built in one
