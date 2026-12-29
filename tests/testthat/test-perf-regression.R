@@ -1107,6 +1107,53 @@ test_that("perf: arrange_sorted_string_eager", {
   }, calibration = "kernel")
 })
 
+# --- text sort keys by rank (#409) -----------------------------------------------
+
+perf_text_df <- function(distinct, n = 1e6) {
+  set.seed(20261229)
+  data.frame(
+    g = sprintf("customer-%05d", sample.int(distinct, n, replace = TRUE)),
+    y = runif(n)
+  )
+}
+
+test_that("perf: arrange_text_rank_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_text_df(5e4), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_rank_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: window_text_rank_eager", {
+  skip_if_no_gpu()
+  gpu_df <- dplyr::group_by(tbl_gpu(perf_text_df(5e4), lazy = FALSE), g)
+
+  expect_no_perf_regression("window_text_rank_eager", function() {
+    out <- dplyr::mutate(gpu_df, r = dplyr::row_number())
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# All distinct: the route's estimate says no, so this is the string sort plus the
+# estimate's own cost.
+test_that("perf: arrange_text_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  df <- data.frame(g = sprintf("customer-%07d", sample.int(1e6)), y = runif(1e6))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

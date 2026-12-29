@@ -774,6 +774,18 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   equality, so only an allowlist of key types takes it. Doubles never do, because grouping and
   sorting treat NaN, `NA` and -0 differently. `distinct` leaves out strings, where it is slower.
 - `cudf::unique_count()` returns 0 for an all-null column. `n_distinct()` of one is 1.
+- **Text rank** (`text_rank.hpp`, route `text_rank`, hit site `text_rank`): a text sort key of
+  `arrange()` or a window's group or order key becomes the INT32 rank of its string among the
+  distinct strings (`dictionary::encode()`, then a sort of the keys and its inverse), so the row
+  sort is an integer sort. Same order and ties as the strings (libcudf compares bytes). It runs
+  after the sorted check, which sees the strings, and only when a sort is needed. Threshold 10,000
+  rows (`gpu_sorted_min_rows()["text_rank"]`; 0 also skips the estimate and ranks every text key
+  with a value, which is what the `sorted0` shard exercises); above it a key whose
+  `approx_distinct_count()` is over 80 % of its rows keeps the string sort. One hit per key
+  column ranked. Only an allocation failure inside the route is absorbed (the string sort runs,
+  no hit); the OOM retry is not involved. In a window the value columns keep their strings;
+  `ops_window.cpp` lists the readers of the key positions. `slice_min()`/`slice_max()`, joins and
+  `summarise()` sort strings themselves and don't use it.
 - Measured and dropped: a sort-merge join for sorted keys, and `distinct()` on sorted strings.
 - Tests set the thresholds with `gpu_sorted_min_rows()` and count the paths taken with
   `gpu_sorted_hits()`. `cuplyr.sorted_min_rows` sets them for a whole process.
@@ -995,7 +1007,8 @@ would keep a GPU table alive.
   made non-negative first.
 - On 26.10 `cudf/ast/expressions.hpp` needs `<variant>` included before it.
 - `cudf::dictionary::encode()` gives its keys in order of first appearance, not sorted as its
-  header says.
+  header says; `text_rank()` sorts them itself. The indices are INT32 for any string column
+  (the row count is below 2^31, 64-bit offsets or not).
 - Device-side Thrust needs nvcc, which the build doesn't use.
 - A stream is a `cuda::stream_ref`. Only `cuplyr_mr.hpp` names `rmm::cuda_stream_view`.
 - A header that can't be found: look in `$CONDA_PREFIX/include/cudf` and at

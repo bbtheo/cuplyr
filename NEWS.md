@@ -509,6 +509,14 @@
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
   condition once (#109).
 
+* `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
+  `cumsum()`, ... under `group_by()` or `order_by`) are much faster when a text
+  column is the sort or group key and its values repeat, from 10,000 rows on:
+  the distinct strings are sorted once and the rows by that rank, so a 4e6-row
+  table with 500 distinct values sorts several times faster. The row order is
+  unchanged (bytes of the UTF-8 text, `NA` last, ties in input order). Text
+  that is mostly distinct keeps the string sort (#409).
+
 ## Minor improvements and bug fixes
 
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to

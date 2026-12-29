@@ -23,14 +23,19 @@ namespace cuplyr {
 namespace sorted_path {
 
 // The fast paths taken (gpu_sorted_hits()).
-enum class Site { Arrange, Window, Summarise, Distinct, NDistinct };
+enum class Site { Arrange, Window, Summarise, Distinct, NDistinct, TextRank };
 
 // The row thresholds (gpu_sorted_min_rows()). Arrange has a second one for string keys,
 // whose sort costs ~30x an integer sort.
-enum class Route { Arrange, ArrangeString, Window, Summarise, Distinct, NDistinct };
+// TextRank is not a sortedness check: it is the row count from which a text sort key is
+// replaced by the rank of its string (text_rank.hpp); 0 also skips its estimate.
+enum class Route { Arrange, ArrangeString, Window, Summarise, Distinct, NDistinct, TextRank };
 
 // Count one fast path taken.
 void hit(Site site);
+
+// The route's row threshold now.
+int min_rows(Route route);
 
 // True when `keys` has at least one row and `route`'s threshold of them, and is sorted by
 // `orders`/`nulls` (exactly cudf::is_sorted()).

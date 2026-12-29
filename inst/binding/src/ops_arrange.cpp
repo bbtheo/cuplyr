@@ -1,6 +1,7 @@
 #include "gpu_table.hpp"
 #include "ops_common.hpp"
 #include "sorted_path.hpp"
+#include "text_rank.hpp"
 
 #include <cudf/sorting.hpp>
 
@@ -79,6 +80,19 @@ SEXP gpu_arrange(SEXP xptr, IntegerVector col_indices, LogicalVector descending)
         sorted_path::hit(sorted_path::Site::Arrange);
         return share_table(ptr);
     }
+
+    // Repeated text sorts by the INT32 rank of its string (text_rank.hpp): same order, same
+    // ties. After the sorted check, which saw the strings: a sorted table encodes nothing.
+    // The gather below takes the original rows. (A key that is not text, or not worth it,
+    // stays as it is.)
+    std::vector<std::unique_ptr<cudf::column>> ranks;
+    for (auto& key : key_views) {
+        if (auto rank = text_rank(key)) {
+            ranks.push_back(std::move(rank));
+            key = ranks.back()->view();
+        }
+    }
+    if (!ranks.empty()) keys_table = cudf::table_view(key_views);
 
     // Stable, as dplyr's sort is: ties keep their order
     std::unique_ptr<cudf::column> sort_indices =

@@ -19,6 +19,7 @@
 #include "column_utils.hpp"
 #include "groupby_aggs.hpp"
 #include "sorted_path.hpp"
+#include "text_rank.hpp"
 #include "expr_eval.hpp"   // build_scalar(), expr_type_from_str()
 #include "int_sum.hpp"
 #include "zero_sign.hpp"
@@ -328,7 +329,33 @@ SEXP gpu_window(SEXP xptr, Rcpp::List frames, Rcpp::IntegerVector group_indices)
             if (sorted_path::check(sorted_path::Route::Window, sort_keys, orders, null_precs)) {
                 sorted_path::hit(sorted_path::Site::Window);
             } else {
-                perm = cudf::stable_sorted_order(sort_keys, orders, null_precs);
+                // Text group and order keys become INT32 ranks (text_rank.hpp), here and not
+                // before the check above, which looked at the strings: a sorted table encodes
+                // nothing. A key position is only read, after this point, for which rows are
+                // equal and in what order, and ranks give both exactly as the strings do
+                // (equal strings, equal ranks; byte order, rank order; nulls kept):
+                //  - the sort and the gather below (the gather carries the rank column);
+                //  - the groupby's keys (sorted::YES, equality only) and `n`, COUNT_ALL and
+                //    the group sizes, which count rows through key column 0;
+                //  - the rank scans on the first order column (ties and order) and
+                //    percent_rank's non-null count of it;
+                //  - rolling windows (grouped_rolling_window() and RollRows: group bounds and
+                //    row numbers from the keys), shift (lag/lead), nth/first/last (positions
+                //    in a group) and the sum rescan (groups only);
+                //  - the scatter back, which uses `perm` and no key.
+                // A value column is its own entry of `needed` (value_pos), copied from the
+                // table's original column: lag(g) grouped by g still reads strings.
+                std::vector<std::unique_ptr<cudf::column>> ranks;
+                for (size_t k = 0; k < sort_keys.num_columns(); ++k) {
+                    if (auto rank = text_rank(needed[k])) {
+                        ranks.push_back(std::move(rank));
+                        needed[k] = ranks.back()->view();
+                    }
+                }
+                const cudf::table_view ranked_keys(
+                    std::vector<cudf::column_view>(needed.begin(), needed.begin() + sort_keys.num_columns()));
+                perm = cudf::stable_sorted_order(ranked_keys, orders, null_precs);
+                work_view = cudf::table_view(needed);
                 gathered = cudf::gather(work_view, perm->view(), cudf::out_of_bounds_policy::DONT_CHECK);
                 work_view = gathered->view();
             }
