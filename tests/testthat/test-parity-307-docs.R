@@ -157,6 +157,7 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
       attached <- search()
       clean_start <- !"package:dplyr" %in% attached && !exists("collect", mode = "function")
       failed <- character()
+      warned <- character()
       wrote <- character()
       n <- 0L
       for (rd in rds) {
@@ -171,7 +172,10 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
         out <- tryCatch({
           utils::capture.output(suppressMessages(withCallingHandlers(
             source(ex, local = env, echo = FALSE),
-            warning = function(w) invokeRestart("muffleWarning")
+            warning = function(w) {
+              warned <<- c(warned, paste0(basename(rd), ": ", conditionMessage(w)))
+              invokeRestart("muffleWarning")
+            }
           )))
           "ok"
         }, error = function(e) conditionMessage(e))
@@ -184,7 +188,7 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
         left <- list.files(wd, all.files = TRUE, no.. = TRUE, recursive = TRUE)
         if (length(left) > 0L) wrote <- c(wrote, paste0(basename(rd), ": ", paste(left, collapse = ", ")))
       }
-      list(n = n, failed = failed, wrote = wrote, has_gpu = has_gpu(), clean_start = clean_start)
+      list(n = n, failed = failed, warned = warned, wrote = wrote, has_gpu = has_gpu(), clean_start = clean_start)
     },
     args = list(root = root),
     timeout = 900
@@ -193,6 +197,8 @@ test_that("every help-page example runs on the GPU and writes only to tempfile()
   expect_true(res$clean_start)
   expect_gte(res$n, 70L)
   expect_identical(res$failed, character())
+  # an example that warns would show the warning to a reader of the page
+  expect_identical(res$warned, character())
   expect_identical(res$wrote, character())
 })
 

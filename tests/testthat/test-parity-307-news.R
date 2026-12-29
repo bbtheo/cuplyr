@@ -54,7 +54,9 @@ test_that("the changes that alter results or break scripts are under Breaking ch
     dplyr = "cuplyr now requires dplyr 1.2.0 or later",
     infer_schema = "`infer_schema()` is deprecated",
     binding = "The C++ is no longer compiled when the package is installed",
-    bind = "`bind_rows()` and `bind_cols()` are no longer exported"
+    bind = "`bind_rows()` and `bind_cols()` are no longer exported",
+    base = "`duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now stop",
+    tidyr = "and `tidyr::replace_na()` returned the table unchanged"
   )
   for (nm in names(needles)) {
     expect_match(breaking, needles[[nm]], fixed = TRUE, info = nm)
