@@ -489,7 +489,8 @@
   the same, `NA`, `""` and encodings included, and `pull()`, `group_split()`
   and group keys gain the same way. Columns that hardly repeat, and factor
   levels, keep the old route. `vignette("performance")` explains when R's own
-  garbage collector dominates the time and how `R_VSIZE` avoids it (#410).
+  garbage collector takes much of the time, and what postponing it with
+  `R_VSIZE` costs in memory (#410).
 
 * `arrange()`, grouped `summarise()` and `count()`, window functions in
   `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped

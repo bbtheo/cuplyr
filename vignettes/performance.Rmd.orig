@@ -240,15 +240,19 @@ the process instead of handing it back to the system. Upload took 37.7 to
 38.5 ms with the defaults and 39.2 to 39.6 ms with the changed setting. The
 tables show the default settings, which is what you get.
 
-Text columns add a cost of R's own: the garbage collector. The strings of a
-large result can push R past the point where it collects, and then a call
-spends most of its time there. In a separate check on 2026-12-29 (4e6 rows,
-seven columns, one of them text), `collect()` took 113 to 116 ms in a fresh R
-session at its default settings, and 50 to 52 ms in one started with the
-environment variable `R_VSIZE=3G`, which lets R's memory grow to 3 GB before it
-collects. The process used about the same memory either way (712 and 720 MB).
-R reads `R_VSIZE` only when it starts, so cuplyr can't set it for you: put it
-in `~/.Renviron` if your session collects large tables with text.
+A large result can also set off R's own garbage collector, a cost that belongs
+to R and not to the transfer. In a separate check on 2026-12-29 we collected a
+table of 4e6 rows and seven columns, one of them text with 500 distinct values,
+nine times in a row in one R session. At R's default settings the calls took
+82 to 85 ms once the first two were done (148 and 166 ms), and the process
+peaked at 871 MB. Started with the environment variable `R_VSIZE=3G`, which
+lets R's vector memory grow to 3 GB before its first collection, the same calls
+took 55 to 58 ms, but the process peaked at 2060 MB: R postpones the
+collection and keeps the unused results until then. With 2e6 distinct strings
+in the text column the setting made no difference (354 and 356 ms). R reads
+`R_VSIZE` only when it starts, so cuplyr can't set it for you. If your session
+collects large tables whose text repeats and has memory to spare, you can put
+it in `~/.Renviron`.
 
 ### A case built for the optimizer
 
