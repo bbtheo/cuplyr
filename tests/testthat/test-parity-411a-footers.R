@@ -496,6 +496,24 @@ test_that("lists of a column index that libcudf never looks at don't stop a read
   }
 })
 
+test_that("a file with an empty row group and page sizes that don't add up read the right rows", {
+  skip_if_no_gpu()
+  r <- 0:49999
+  want <- data.frame(i = ifelse(r %% 13L == 0L, NA_integer_, r %/% 5000L),
+                     s = ifelse(r %% 17L == 0L, NA_character_, paste0("v", r %/% 5000L)))
+  # sizes_off, sizes_zero: the text sizes of the pages of `s` in the offset index are wrong by
+  # one byte (one string was read wrong, with no error) or 0 (the GPU broke for the session).
+  # empty_group: a valid file whose second row group has no rows and no data pages (it crashed).
+  for (nm in c("sizes_off", "sizes_zero", "empty_group")) {
+    f <- normalizePath(pq_fixture(paste0("page_index_", nm, ".parquet")))
+    expect_identical(fw_read(f), want, info = nm)
+    expect_identical(fw_read(f, columns = "s"), want["s"], info = nm)
+    expect_identical(fw_read(f, columns = "i"), want["i"], info = nm)
+    expect_identical(as.data.frame(collect(read_parquet_gpu(f, lazy = TRUE))), want, info = nm)
+  }
+  expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})
+
 # Keep this test last: without the check of the columns that aren't read, libcudf runs past the
 # end of a list on the host, which ends the R process.
 test_that("a page count far too large in a column that isn't read doesn't end R", {
