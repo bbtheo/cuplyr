@@ -787,9 +787,8 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   is a possible follow-up). It runs after the sorted check, which sees the strings, and only
   when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 skips
   every limit below and ranks any leading text key with a value, which is what the `sorted0`
-  shard exercises). Above it, `rank_pays()` refuses text of more than 500 bytes on average per
-  non-NA value, and `kRankLimits` says how many of the values that are neither `NA` nor `""` may
-  be distinct:
+  shard exercises). Above it, `rank_pays()` decides, and `kRankLimits` says how many of the
+  values that are neither `NA` nor `""` may be distinct:
 
   | rows from | at most a quarter `NA` or `""` | at most half | more |
   |---|---|---|---|
@@ -797,26 +796,26 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   | 300,000 | 15 % | 7.5 % | never |
   | 10,000 | 7.5 % | 7.5 % | never |
 
-  The checks run cheapest first: the `NA` count, the average length (one offset read back),
-  one `approx_distinct_count()`, and only for a key that passes it the count of `""` (runs of
-  equal offsets, `unique_count()`). The estimate keeps the default arguments, which leave `NA`
-  out: with `null_policy::INCLUDE` libcudf 26.02 estimates far too high. The limits rise with
-  the rows because the string sort jumps between 200,000 and 250,000 rows (about 2x for 25-byte
-  text, 1.6x for 8-byte), and fall with `NA` and `""` because it passes over such rows cheaply
-  while the rank costs the same on every row. They come from a grid of 1e4 to 1e6 rows, 1 to
-  75 % distinct, 0 to 75 % `NA`, 4 to 200 byte text (RTX 5070). What is left, `arrange()`
-  against the string sort alone:
+  The checks run cheapest first: the `NA` count, one `approx_distinct_count()`, and only for a
+  key that passes it the count of `""` (runs of equal offsets, `unique_count()`). The estimate
+  keeps the default arguments, which leave `NA` out: with `null_policy::INCLUDE` libcudf 26.02
+  estimates far too high. The limits rise with the rows because the string sort jumps between
+  200,000 and 250,000 rows (about 2x for 25-byte text, 1.6x for 8-byte), and fall with `NA` and
+  `""` because it passes over such rows cheaply while the rank costs the same on every row. They
+  come from a grid of 1e4 to 1e6 rows, 1 to 75 % distinct, 0 to 75 % `NA`, 4 to 200 byte text
+  (RTX 5070). What is left, `arrange()` against the string sort alone:
   - A refused key pays for the checks: 0.04 to 0.12 ms for text of up to 25 bytes (at 1e4 rows
     up to 14 %), or 0.07 to 0.2 ms when it is mostly `""` (up to 22 %, 1e4 rows of 8 bytes).
-    The estimate reads every byte, about 5 us per MB, so distinct text near 500 bytes pays up
-    to 0.6 ms (19 %).
-  - Text over 500 bytes pays nothing, but when it repeats it also gives up the most: 1e4 rows
-    of 100 values of 1,000 bytes take 66 ms, and would take 0.9 ms ranked.
+  - The length of the text sets no limit. The estimate reads every byte, about 5 us per MB, so
+    long text whose values are all distinct takes 1.1 to 1.4x as long at 1,000 bytes and up to 2x
+    at 10,000 (at most 2.4 ms more, 1e4 to 4e5 rows). Long text that repeats gains the most:
+    1e4 rows of 100 values of 1,000 bytes take 0.9 ms ranked instead of 65.
   - Ranked text of 8 bytes or more without a frequent short value is at most 3 % slower,
     4-byte codes with a quarter or more `NA` up to 19 % (at most 0.25 ms).
   - A placeholder such as `"-"` or `"none"` in most rows is a value like any other. If the
-    rest is all distinct the key is still ranked: 1.1 to 2.5x at 1e5 rows with 95 % of them. If
-    the rest repeats, the rank wins as usual.
+    rest is all or mostly distinct the key is still ranked: up to 2.6x for 25-byte text (1.6 ms,
+    ranked 4.1, at 1e5 rows; 1.8x at 1e6), up to 1.5x for 8-byte text. If the rest repeats, the
+    rank wins as usual.
   In `arrange()` and as a window's group key a NA row takes a rank past the others on the side
   the key sorts last (the number of distinct strings ascending, -1 descending), so the rank has
   no null mask. Where the rank is the only sort key (`arrange(g)`, `group_by(g)` without an

@@ -9,7 +9,7 @@
 # The last tests are about which keys are ranked (text_rank.hpp). The share of distinct
 # values allowed steps up with the row count and down with the rows that are NA or ""
 # (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
-# passes over such rows cheaply. Nor is text of more than 500 bytes on average.
+# passes over such rows cheaply.
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -185,33 +185,4 @@ test_that("the distinct limit counts the rows that are neither NA nor empty", {
   t409na_expect(510000L, na = 0, blank = 0.2, distinct = 0.4, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.2, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.32, hits = 0)
-})
-
-test_that("text of more than 500 bytes on average keeps the string sort", {
-  skip_if_no_gpu()
-  t409na_force()
-  gpu_sorted_min_rows(c(text_rank = 10000L))
-  # 50 values that repeat, of `bytes` bytes each; the first `na` share of the rows is NA
-  long <- function(bytes, na = 0, n = 10000L) {
-    withr::local_seed(4097)
-    pool <- paste0(sprintf("%08d", sample.int(1e8, 50L)), strrep("x", bytes - 8L))
-    g <- sample(pool, n, TRUE)
-    g[seq_len(n * na)] <- NA
-    tibble::tibble(i = seq_len(n), g = g)
-  }
-  t409na_expect_key(long(500L), 1, "500 bytes")
-  t409na_expect_key(long(501L), 0, "501 bytes")
-  # per value that is not NA
-  t409na_expect_key(long(500L, na = 0.4), 1, "500 bytes, 40 % NA")
-  t409na_expect_key(long(501L, na = 0.4), 0, "501 bytes, 40 % NA")
-  # the average counts: one long value among short ones does not matter
-  mixed <- long(20L)
-  mixed$g[1L] <- strrep("y", 100000L)
-  t409na_expect_key(mixed, 1, "one value of 100,000 bytes")
-  # bytes, not characters
-  withr::local_seed(4098)
-  wide <- tibble::tibble(i = 1:10000, g = sample(paste0(strrep("\u00e9", 260L), 1:50), 10000L, TRUE))
-  t409na_expect_key(wide, 0, "261 to 262 characters, over 500 bytes")
-  gpu_sorted_min_rows(c(text_rank = 0L))
-  t409na_expect_key(long(501L), 1, "501 bytes, threshold 0")
 })

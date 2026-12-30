@@ -32,7 +32,6 @@
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
-#include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/error.hpp>
 
@@ -41,9 +40,8 @@
 
 namespace cuplyr {
 
-// When the leading key is ranked: its text is at most kMaxMeanBytes long on average, and its
-// distinct values are at most this share of its rows that are neither NA nor "" ("filled").
-// The first line whose row count the table reaches applies.
+// When the leading key is ranked: its distinct values are at most this share of its rows that
+// are neither NA nor "". The first line whose row count the table reaches applies.
 //
 //   rows from   at most a quarter NA or ""   at most half   more
 //     500,000                         50 %           25 %   never
@@ -59,14 +57,14 @@ namespace cuplyr {
 // Measured on an RTX 5070 at 1e4 to 1e6 rows with 4, 8 and 25 byte text (some at 40 and 200)
 // without a frequent short value other than "": ranked text of 8 bytes or more was at most
 // 3 % slower, 4 byte codes with a quarter or more NA up to 19 % (at most 0.25 ms). A
-// placeholder ("-", "none") in most rows is a value like any other here: with the rest all
-// distinct such a key is ranked and took up to 2.5x (1e5 rows, 25 byte text).
+// placeholder ("-", "none") in most rows is a value like any other here. With the rest all or
+// mostly distinct such a key is ranked and took up to 2.6x (25 byte text beside "-": 1.6 ms,
+// ranked 4.1, at 1e5 rows; 1.8x at 1e6) or 1.5x (8 byte text).
 //
-// The length limit is for the estimate, which reads every byte (about 5 us per MB): on
-// distinct text just under it that was up to 19 % of the sort (0.1 to 0.6 ms, 1e4 to 4e5
-// rows), at 1,000 bytes up to 43 %, at 10,000 up to 98 %. It is not for the rank: text over
-// the limit that repeats gives up a lot (100 values of 1,000 bytes, 1e4 rows: 66 ms, ranked
-// 0.9). When in doubt the limits refuse: such text keeps the string sort.
+// The length of the text sets no limit. The estimate reads every byte, about 5 us per MB, and
+// long text whose values are all distinct pays that for nothing: 1.1 to 1.4x the string sort's
+// time at 1,000 bytes, up to 2x at 10,000 (at most 2.4 ms more, 1e4 to 4e5 rows). Long text
+// that repeats gains the most (100 values of 1,000 bytes, 1e4 rows: 65 ms, ranked 0.9).
 struct RankLimit {
     cudf::size_type rows;
     double few_blank;
@@ -77,7 +75,6 @@ constexpr RankLimit kRankLimits[] = {
     {300000, 0.15, 0.075},
     {0, 0.075, 0.075},  // (from the route's row threshold)
 };
-constexpr double kMaxMeanBytes = 500;  // per value that is not NA
 
 // The most distinct values a ranked key may have, for `n` rows of which `blank` are NA or
 // ""; 0: not ranked, whatever repeats.
@@ -88,21 +85,19 @@ inline double rank_max_distinct(cudf::size_type n, cudf::size_type blank) {
     return (blank <= 0.25 * n ? limit->few_blank : limit->many_blank) * (n - blank);
 }
 
-// Whether ranking `key` (text with a value) pays, the cheap questions first: the counts, one
-// offset read back, the estimate, and only for a key that passes it the count of "".
+// Whether ranking `key` (text with a value) pays, the cheap questions first: the count of NA,
+// the estimate, and only for a key that passes it the count of "".
 inline bool rank_pays(const cudf::column_view& key) {
     const cudf::size_type n = key.size();
     const cudf::size_type nulls = key.null_count();
     double most = rank_max_distinct(n, nulls);
     if (most == 0.0) return false;
-    const cudf::strings_column_view text(key);
-    if (static_cast<double>(text.chars_size(cudf::get_default_stream())) > kMaxMeanBytes * (n - nulls)) return false;
     // (default arguments, so NA is left out: on libcudf 26.02 INCLUDE estimates far too high)
     const auto distinct = static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key})).estimate());
     if (distinct > most) return false;
     // An offset equal to the one before it ends a row without bytes, NA or "" (a NA row that
     // kept its bytes is missed: time, not order).
-    const cudf::column_view offsets = text.offsets();
+    const cudf::column_view offsets = cudf::strings_column_view(key).offsets();
     const cudf::column_view ends(offsets.type(), n + 1, offsets.head(), nullptr, 0, key.offset());
     const cudf::size_type blank =
         n + 1 - cudf::unique_count(ends, cudf::null_policy::INCLUDE, cudf::nan_policy::NAN_IS_VALID);
