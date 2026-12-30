@@ -7,6 +7,8 @@
 # or needs gigabytes free (a test that skips for lack of memory would skip
 # silently next to the shards), or it reads the memory-resource configuration
 # of its own process (the shards run with a smaller pool, see CONTRIBUTING.md).
+# So does a file that gives libcudf damaged files: libcudf can lose the GPU for the
+# process on one, now and then, and in a shard every later test would fail with it.
 # It is not a place to hide a file that only passes in a particular order: a
 # file that fails in a shard but passes here has a bug to fix or report.
 #
@@ -27,6 +29,10 @@ test-F58-scope.R                # bounds a call at 1 s
 
 # --- reads the memory-resource configuration of its own process -------------------
 test-parity-F93-options.R       # option parsing at load, the computed pool_initial default; timing_medians()
+
+# --- gives libcudf damaged files, which can cost the process its GPU ---------------
+test-parity-411b-page-headers.R   # bytes of page headers changed, read by libcudf alone and by the host route
+test-parity-411b-footer-damage.R  # the same for the numbers in footers
 
 # --- asserts wall-clock time -------------------------------------------------------
 test-74-a2-cost.R               # timing_medians()

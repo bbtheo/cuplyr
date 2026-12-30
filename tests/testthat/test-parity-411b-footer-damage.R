@@ -4,6 +4,7 @@
 # values it can't have.
 #
 # The footer is parsed and written by helper-parquet-host.R, so that a value may take more bytes than it had.
+# On tools/test-serial.txt, because libcudf alone reads damaged files here, which can cost the process its GPU.
 
 fd_values <- function(field, size) {
   if (field == "codec") c(3, 7, 99, -1) else c(-5, 0, 1, size + 1000, 2^31, 2^45)

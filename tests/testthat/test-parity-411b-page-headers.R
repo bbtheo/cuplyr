@@ -2,12 +2,14 @@
 # before: a damaged header that libcudf refuses is the same error on every route, never rows.
 #
 # Every byte of the first three page headers of a text column (its dictionary, then data pages) is changed,
-# with version 1 and version 2 data pages. The byte that says a field's type gets every other type.
+# with version 1 and version 2 data pages (a file of each: what a header can say depends on that, not on the codec). The byte that says a field's type gets every other type.
 #
 # Left out are numbers with which libcudf alone (the option at 0) breaks the GPU for the session or never comes
 # back, some of them only after other damaged files, by what those left in memory: the page's kind, its two sizes,
 # its numbers of values and rows, and the encodings and lengths of its levels. (test-parity-411b-host-pages.R has
 # the first header's.) The same goes for a field's type byte with another distance to the field before it.
+#
+# On tools/test-serial.txt, because damage like this can cost the process its GPU.
 
 # The bytes to change in the page header at `at`, a list of list(at, values), and where the page begins and ends.
 pd_header <- function(b, at) {
@@ -39,7 +41,7 @@ test_that("no change of a text page's header gives rows where libcudf refuses it
   skip_if(startsWith(as.character(cuplyr_build_versions()[["libcudf"]]), "26.02"),
           "libcudf 26.02 takes indices for the lengths of strings and breaks the GPU")
   f <- withr::local_tempfile(fileext = ".parquet")
-  for (name in c("arrow_layout_snappy", "arrow_layout_none", "arrow_layout_gzip_v2", "arrow_layout_zstd_v2")) {
+  for (name in c("arrow_layout_snappy", "arrow_layout_zstd_v2")) {
     b <- ph_bytes(name)
     at <- ph_varint(b, ph_places(b, 1, 4)[["dictionary_page_offset"]][["from"]])[1] / 2 + 1
     refused <- 0L
