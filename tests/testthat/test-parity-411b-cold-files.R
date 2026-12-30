@@ -6,8 +6,8 @@
 pc_counts <- function() parquet_footer_counts()[c("rule_header", "read_ahead")]
 pc_reset <- function() invisible(parquet_footer_counts(reset = TRUE))
 
-# A read of a file made cold, with its counts and how much of the file came from the disk.
-pc_cold <- function(path, ...) {
+# What `run` gives with the files made cold, with its counts and how much of the files came from the disk.
+pc_run <- function(path, run) {
   if (!all(vapply(path, ph_evict, NA))) skip("the file couldn't be dropped from the page cache")
   from_disk <- function() {
     io <- readLines("/proc/self/io")
@@ -15,10 +15,13 @@ pc_cold <- function(path, ...) {
   }
   pc_reset()
   before <- from_disk()
-  got <- ph_read(path, ...)
+  got <- run()
   # (the counts are those of a thread that has ended with the read)
   c(got, share = (from_disk() - before) / sum(file.size(path)), as.list(pc_counts()))
 }
+
+# A read of cold files.
+pc_cold <- function(path, ...) pc_run(path, function() ph_read(path, ...))
 
 test_that("a file that isn't in the page cache reads the same", {
   skip_if_no_gpu()
@@ -88,6 +91,90 @@ test_that("a bloom filter that leaves out row groups keeps them off the disk too
   skip_if(is.na(parquet_last_read()$row_groups_after_bloom), "DuckDB wrote no bloom filters")
   expect_identical(c(got$chunks, got$read_ahead), c(4, 4))
   expect_lt(got$share, 0.4)
+})
+
+# What a user sees of a lazy table over cold files.
+pc_show <- function(path, show, ..., threads = 4) {
+  x <- read_parquet_gpu(path, ..., lazy = TRUE)
+  withr::local_options(cuplyr.parquet_host_threads = threads)
+  pc_run(path, function() list(shown = capture.output(show(x))))
+}
+
+test_that("printing a lazy table over a cold file asks the disk for the first rows only", {
+  skip_if_no_gpu()
+  dir <- ph_disk_dir()
+  out <- file.path(dir, "a.parquet")
+  # 100 row groups of 10,000 rows, 19 MB. (Around what it is asked for the kernel reads more: up to 4 MB on btrfs.)
+  n <- 1000000L
+  df <- withr::with_seed(1, data.frame(id = seq_len(n), k = sample(50000L, n, TRUE), y = sample(1e6L, n, TRUE) / 4,
+                                       s = paste("name", sample(1e5L, n, TRUE))))
+  write_parquet_gpu(tbl_gpu(df), out, row_group_size = 10000)
+  each <- ph_read(out, "all")$chunks / 100
+  expect_gte(each, 2)
+  shows <- list(print = print, glimpse = glimpse, select = function(x) print(select(x, k, y)))
+  for (nm in names(shows)) {
+    got <- pc_show(out, shows[[nm]])
+    expect_lte(got$read_ahead, each)
+    expect_lt(got$share, 0.5)
+    # the same table, and no more from the disk, as with the option at 0
+    off <- pc_show(out, shows[[nm]], threads = 0)
+    expect_identical(got$shown, off$shown, info = nm)
+    expect_lt(got$share, off$share + 0.1)
+  }
+  # rows of more than one row group
+  x <- read_parquet_gpu(out, lazy = TRUE)
+  got <- pc_run(out, function() list(rows = collect(scan_preview_table(x, 25000))))
+  expect_identical(got$rows$id, 1:25000)
+  expect_equal(got$read_ahead, 3 * each)
+
+  # several files: rows are counted from the first one on, and the footers of all are read
+  parts <- file.path(dir, sprintf("part%02d.parquet", 1:10))
+  small <- df[1:100000, ]
+  write_parquet_gpu(tbl_gpu(small), parts[1], row_group_size = 10000)
+  file.copy(parts[1], parts[-1])
+  got <- pc_show(parts, print)
+  expect_lte(got$read_ahead, each)
+  off <- pc_show(parts, print, threads = 0)
+  expect_identical(got$shown, off$shown)
+  expect_lt(got$share, off$share + 0.1)
+})
+
+test_that("a preview has the right rows wherever it ends, pages of several gzip members among them", {
+  skip_if_no_gpu()
+  # two files of two or more row groups each; only the second has such pages
+  paths <- ph_file(c("arrow_layout_gzip_v2", "gzip_members_some"))
+  rows <- unlist(lapply(paths, function(p) parquet_footer_layout(p)$row_groups$num_rows))
+  first <- parquet_footer_layout(paths[1])$num_rows
+  expect_gt(length(rows), 3L)
+  all <- as.data.frame(collect(read_parquet_gpu(paths)))
+  x <- read_parquet_gpu(paths, lazy = TRUE)
+  ends <- cumsum(rows)
+  for (n in sort(unique(c(0, 1, ends - 1, ends, ends + 1)))) {
+    invisible(parquet_last_read(reset = TRUE))
+    got <- as.data.frame(collect(scan_preview_table(x, n)))
+    expect_identical(got, all[seq_len(min(n, sum(rows))), ], ignore_attr = "row.names", info = n)
+    expect_identical(parquet_last_read()$host_chunks > 0L, n > first, info = n)
+  }
+})
+
+test_that("a read of a few columns of a cold file asks the disk for these", {
+  skip_if_no_gpu()
+  out <- file.path(ph_disk_dir(), "a.parquet")
+  n <- 1000000L
+  # 8 columns of about 2.5 MB, in one row group
+  df <- withr::with_seed(1, as.data.frame(lapply(setNames(1:8, letters[1:8]), function(i) sample(1000000L, n, TRUE) %/% 8L)))
+  write_parquet_gpu(tbl_gpu(df), out, row_group_size = n, compression = "zstd")
+  expect_identical(ph_read(out, "all")$chunks, 8L)
+  for (mode in c("rule", "all")) {
+    got <- pc_cold(out, mode, columns = c("b", "g"))
+    expect_identical(got$data, as.list(df[c("b", "g")]), info = mode)
+    expect_identical(got$read_ahead, 2)
+    expect_lt(got$share, 0.6)
+    got <- pc_cold(out, mode, lazy = TRUE, query = function(x) select(x, g))
+    expect_identical(got$data, as.list(df["g"]), info = mode)
+    expect_identical(got$read_ahead, 1)
+    expect_lt(got$share, 0.5)
+  }
 })
 
 test_that("few page headers are read to choose, and none when the footer is enough", {

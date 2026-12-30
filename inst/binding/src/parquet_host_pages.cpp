@@ -1261,6 +1261,20 @@ bool may_match(const cudf::io::parquet::RowGroup& rg, const std::vector<HostBoun
     });
 }
 
+// If the files are cold, by a look at a few of the chunks in `from`: the disk is asked for all of these. With `bloom`
+// that waits until libcudf has said which it wants.
+void start_ahead(HostPages& work, std::span<const Candidate> from, bool bloom) {
+    std::vector<HostPages::Span> spans;
+    for (const Candidate& k : from) {
+        const auto& m = k.chunk->meta_data;
+        spans.push_back({&work.files[k.id.file], size_t(chunk_at(m)), size_t(m.total_compressed_size)});
+    }
+    Reader reader;
+    for (size_t i = 0; i < spans.size() && !work.cold; i += 1 + spans.size() / 8) work.cold = reader.cold(*spans[i].file, spans[i].at, spans[i].len);
+    work.ahead_late = work.cold && bloom;
+    if (work.cold && !bloom) work.read_ahead(std::move(spans));
+}
+
 }  // namespace
 
 HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<cudf::io::datasource>>& sources,
@@ -1275,13 +1289,15 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     // the chunks of the columns that are read and have a codec the host knows, in file and column order
     const std::unordered_set<std::string> wanted(req.columns.begin(), req.columns.end());
     const std::set<HostChunkId> several(req.several.begin(), req.several.end());
-    std::vector<Candidate> taken, rest, out;  // (`out`: of row groups the filter leaves out)
+    std::vector<Candidate> taken, rest, out;  // (`out`: of row groups the filter or the number of rows leaves out)
     bool alone = req.use == HostUse::Alone;
+    int64_t left = req.rows;                  // of the rows to read, before this row group: libcudf counts them before it filters
     bool bloom = false;                       // libcudf may leave out more row groups, by their bloom filters
     for (size_t i = 0; i < metas.size(); ++i) {
         for (size_t g = 0; g < metas[i].row_groups.size(); ++g) {
             auto& rg = metas[i].row_groups[g];
-            const bool read = may_match(rg, req.filter);
+            const bool read = left > 0 && may_match(rg, req.filter);
+            if (left > 0) left -= std::max<int64_t>(rg.num_rows, 0);
             for (size_t k = 0; k < rg.columns.size(); ++k) {
                 auto& cc = rg.columns[k];
                 const auto& m = cc.meta_data;
@@ -1337,17 +1353,7 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     }
     if (rest.empty() && taken.empty()) return plan;
 
-    std::vector<HostPages::Span> spans;
-    if (req.threads > 0) {
-        for (size_t i = 0; i < offered; ++i) {
-            const auto& m = rest[i].chunk->meta_data;
-            spans.push_back({&work->files[rest[i].id.file], size_t(chunk_at(m)), size_t(m.total_compressed_size)});
-        }
-        Reader reader;
-        for (size_t i = 0; i < offered && !work->cold; i += 1 + offered / 8) work->cold = reader.cold(*spans[i].file, spans[i].at, spans[i].len);
-    }
-    work->ahead_late = work->cold && bloom;
-    if (work->cold && !bloom) work->read_ahead(std::move(spans));
+    if (req.threads > 0) start_ahead(*work, std::span(rest).first(offered), bloom);
 
     size_t take = 0;
     if (req.use == HostUse::All || req.use == HostUse::Rewrite) {

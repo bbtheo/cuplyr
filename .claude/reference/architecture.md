@@ -880,7 +880,9 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     doesn't decompress. All else has libcudf's error.
   - *Cold files*: before anything else of a chunk is read, a few are looked at (`cold()`, once: the question
     itself makes the kernel fetch those bytes). If one isn't in the page cache, one thread asks for all chunks
-    that the host could take and a filter doesn't rule out (`read_ahead()`), whoever then decompresses them. With
+    that the host could take and that will be read (`start_ahead()`, `read_ahead()`), whoever then decompresses
+    them: not those of row groups that a filter rules out or that begin after a preview's last row
+    (`HostRequest::rows`, counted over all files as libcudf does), or printing a table would read the whole file. With
     `==` on a column that has bloom filters libcudf may leave out more, so the disk is asked once libcudf has
     said what it wants (`ahead_late`). Pages that are there are made before the headers of the next chunk are
     read; the other order waits for the whole file first.

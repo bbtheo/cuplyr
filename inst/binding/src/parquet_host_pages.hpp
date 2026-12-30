@@ -9,6 +9,7 @@
 
 #include <compare>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -62,6 +63,7 @@ struct HostRequest {
     std::vector<FileId> ids;           // the paths' files, taken before libcudf opened them
     std::vector<std::string> columns;  // top-level names, the filter's too; empty: all
     std::vector<HostBound> filter;     // what every row that is read has to meet
+    int64_t rows = std::numeric_limits<int64_t>::max();  // only the first ones, over all files
     std::vector<HostChunkId> several;  // the chunks libcudf would decompress in part, as far as known
     HostUse use = HostUse::Rule;
     int threads = 0;                   // the most to use; 0: none but the caller's

@@ -1038,6 +1038,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     const double limit = Rf_asReal(num_rows);
     // (the first rows of a file are no more than libcudf decompresses fast)
     if (limit >= 0 && host.use == HostUse::Rule) host.use = HostUse::Needed;
+    if (limit >= 0) host.rows = static_cast<int64_t>(limit);
     if (!Rf_isNull(columns)) host.columns = utf8_vector(columns);
 
     ReadFilter filter;  // (it holds device memory: every argument is a C++ value by now)
