@@ -652,6 +652,24 @@ NumericVector gpu_parquet_counts(bool reset) {
     return out;
 }
 
+// The pinned memory the host route keeps between reads, in bytes; `release` frees it.
+// [[Rcpp::export]]
+double gpu_parquet_host_pinned(bool release) {
+    return static_cast<double>(release ? cuplyr::parquet_host_release() : cuplyr::parquet_host_pinned());
+}
+
+// Test hook: lets the host route's pinned allocations ("pinned"), its starts of threads ("threads") or its
+// opening of files ("open") fail, until it is called with "none". Frees the pinned memory and returns
+// the old setting.
+// [[Rcpp::export]]
+std::string gpu_parquet_host_simulate(std::string what) {
+    static const char* const names[] = {"none", "pinned", "threads", "open"};
+    for (int k = 0; k < 4; ++k) {
+        if (what == names[k]) return names[static_cast<int>(cuplyr::parquet_host_simulate(static_cast<cuplyr::HostSimulate>(k)))];
+    }
+    Rcpp::stop("`what` must be \"none\", \"pinned\", \"threads\" or \"open\"");
+}
+
 namespace {
 
 // libcudf 26.02 to 26.10 read the page index of a file with strings from the first column's
@@ -930,13 +948,14 @@ struct FilesRead {
 // Read the files of `host`, which also says what may be decompressed on the host
 // (parquet_host_pages.cpp). `expect` are the columns that come back. When the host route gives up,
 // or anything fails that the host had a part in, the files are read again, from new footers, with
-// only those chunks on the host that libcudf would get wrong, and libcudf words the error. Such a
-// chunk that the host can't decompress is an error of its own.
+// only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
+// can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
+// that the host can't decompress.
 FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::HostRequest host,
                      const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad) {
     using cuplyr::HostPagesError;
     using cuplyr::HostUse;
-    for (bool by_host = true;;) {
+    for (;;) {
         cuplyr::HostPlan plan;
         try {
             host.ids.clear();
@@ -953,35 +972,26 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
             check_page_index(footers, host.paths, expect);
             FilesRead out;
             out.no_int_min = int_min_ruled_out(footers, expect, stats_bad);
-            if (by_host) {
-                try {
-                    plan = cuplyr::parquet_host_plan(host, sources, footers);
-                } catch (const std::exception&) {  // (no memory)
-                    throw HostPagesError{"", "", false};
-                }
+            try {
+                plan = cuplyr::parquet_host_plan(host, sources, footers);
+            } catch (const std::exception&) {  // (no memory)
+                if (host.use == HostUse::Alone) throw;
+                throw HostPagesError{"", "", false};
             }
             out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), options);
-            cuplyr::parquet_host_finish(plan);
             out.host_chunks = cuplyr::parquet_host_chunks(plan);
-            const auto& md = out.table.metadata;
-            if (by_host && !host.filter.empty() &&
-                static_cast<int64_t>(md.num_row_groups_after_stats_filter.value_or(md.num_input_row_groups)) > plan.row_groups) {
-                // (libcudf read a row group that the host's own look at the statistics had ruled out)
-                host.filter.clear();
-                continue;
-            }
             return out;
-        } catch (const cuplyr::HostPagesNeeded&) {
-            host.look_first = true;
+        } catch (const cuplyr::HostPagesNeeded& e) {
+            // (each time at least one more, so this ends)
+            host.several.insert(host.several.end(), e.chunks.begin(), e.chunks.end());
         } catch (const HostPagesError& e) {
-            if (e.needed || (plan.needed && host.use == HostUse::Needed)) {
+            if (e.needed || host.use == HostUse::Alone) {
                 throw std::runtime_error("a page" + (e.file.empty() ? "" : " of '" + e.file + "'") +
                                          " can't be decompressed: " + e.why);
             }
-            if (host.use == HostUse::Needed) by_host = false;
-            host.use = HostUse::Needed;
+            host.use = host.use == HostUse::Needed ? HostUse::Alone : HostUse::Needed;
         } catch (const std::exception&) {
-            if (!plan.work || host.use == HostUse::Needed) throw;
+            if (!plan.taken || host.use == HostUse::Needed) throw;  // (the host had no part in it, or had to)
             host.use = HostUse::Needed;
         }
     }
@@ -1023,20 +1033,20 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     host.use = r_scalar_utf8(host_pages) == "all" ? HostUse::All : HostUse::Rule;
     if (host.threads <= 0) host.use = HostUse::Needed;
     const double limit = Rf_asReal(num_rows);
-    if (limit >= 0) host.num_rows = static_cast<int64_t>(limit);
+    // (the first rows of a file are no more than libcudf decompresses fast)
+    if (limit >= 0 && host.use == HostUse::Rule) host.use = HostUse::Needed;
+    if (!Rf_isNull(columns)) host.columns = utf8_vector(columns);
 
-    ReadFilter filter;
+    ReadFilter filter;  // (it holds device memory: every argument is a C++ value by now)
     build_filter(atoms, filter);
-    for (const FilterAtom& a : atoms) host.filter.push_back({a.col, a.op, static_cast<int64_t>(a.value)});
 
     // pandas metadata off (see gpu_parquet_probe())
     auto builder = cudf::io::parquet_reader_options::builder().use_pandas_metadata(false);
     if (!Rf_isNull(columns)) {
-        host.columns = utf8_vector(columns);
         parquet_builder_column_names(builder, host.columns);
         for (const FilterAtom& a : atoms) host.columns.push_back(a.col);
     }
-    if (host.num_rows >= 0) builder.num_rows(host.num_rows);
+    if (limit >= 0) builder.num_rows(static_cast<int64_t>(limit));
     if (filter.root) builder.filter(*filter.root);
     const auto options = builder.build();
     kvikio_defaults();

@@ -47,6 +47,9 @@ NULL
   if (cuplyr_routine_ready("_cuplyr_gpu_transfer_release_staging")) {
     tryCatch(gpu_transfer_release_staging(), error = function(e) NULL)
   }
+  if (cuplyr_routine_ready("_cuplyr_gpu_parquet_host_pinned")) {
+    tryCatch(gpu_parquet_host_pinned(TRUE), error = function(e) NULL)
+  }
   invisible()
 }
 

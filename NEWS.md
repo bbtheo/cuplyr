@@ -569,8 +569,8 @@
   several gzip members, or whose zstd pages hold several frames. libcudf
   decompresses only the first of them, so the rest of such a page was arbitrary,
   without an error. These column chunks are now decompressed on the CPU. A page
-  whose members don't give the size in its header is a
-  `cuplyr_error_parquet_invalid` that names the file (#424).
+  whose members don't give the size in its header, or have a wrong checksum, is
+  a `cuplyr_error_parquet_invalid` that names the file (#424).
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
   the result (a string with an embedded NUL byte, R out of memory) or that you

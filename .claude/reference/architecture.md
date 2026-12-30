@@ -838,19 +838,31 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   host, gives each an offset past the end of the file and the codec UNCOMPRESSED in the footer struct
   libcudf gets, and wraps the sources in `HostSource`, which makes those bytes when libcudf asks for
   them: up to `cuplyr.parquet_host_threads` threads decompress runs of pages into pinned slots
-  (two of 1.25 MB per thread, kept between reads). A thread runs no R API and throws nothing; the
+  (two of 1.25 MB per thread and up to eight for looks, kept between reads). A thread runs no R API and throws nothing; the
   first error is rethrown on the calling thread, after every copy that is under way has ended.
-  - *Which chunks* (`pick_faster()`, `cost_of()`): estimated costs per codec, fitted on two cards and
-    scaled by clock and number of units. Refit with `parquet_host_pages("all")` against the option
-    at 0; a wrong choice for the host is the worse mistake.
-  - *Which chunks must go* (`needs_host()`): libcudf decompresses only the first member of a gzip
-    page and the first frame of a zstd page, and says nothing. Every page of a gzip or zstd chunk that
-    is left to libcudf is looked at, whatever the option says, after libcudf has read the bytes
-    and before it decompresses them (looking first made a cold file wait for the disk twice). A
-    hit throws `HostPagesNeeded`, and the read starts again with those chunks on the host.
-  - *Errors* (`read_files()`): whatever the host refuses is read again by libcudf alone, from new
-    footers, so that a bad file has libcudf's error. Only a page that had to come this way is an
-    error of its own. A path that no longer names the file libcudf parsed counts as refused.
+  - *Which chunks* (`pick_faster()`, `cost_of()`): estimated costs per codec, fitted on two cards.
+    They scale with the GPU's clock and number of units and with the number of threads, not with the
+    CPU's speed: a much slower CPU beside a fast GPU gets the host more often than it should. Refit
+    with `parquet_host_pages("all")` against the option at 0; a wrong choice for the host is the
+    worse mistake. The rule counts every row group of the read, also those a filter then leaves out;
+    only the chunks libcudf asks for are made.
+  - *Which chunks must go* (`PageLook`): libcudf decompresses only the first member of a gzip
+    page and the first frame of a zstd page, and says nothing. A range with gzip or zstd chunks that are
+    left to libcudf is therefore read by `Passing`, through pinned slots, and the look goes from page to
+    page while the bytes pass: no second read, no open file of our own, whatever the option says. A
+    hit throws `HostPagesNeeded`, and the read starts again with those chunks on the host. The members'
+    checksums are compared then, the last one's too.
+  - *What makes no sense* (`sensible()`): the footer entry of a chunk that is taken is replaced, so what is
+    wrong with it would be hidden from libcudf. One such entry among the columns that are read and
+    the whole read is libcudf's (`HostUse::Alone`).
+  - *Errors* (`read_files()`): whatever the host refuses is read again from new footers with only
+    the chunks that must go, and if that doesn't work either, by libcudf alone. Before libcudf reads
+    alone every gzip and zstd chunk is looked at, and a page of several parts is an error, as is one that
+    doesn't decompress. All else has libcudf's error.
+  - *Short of something*: `Reader` opens at most one file per thread, for speed; without a descriptor, or
+    when the path names another file by now, it reads through libcudf's source. A slot that can't be pinned
+    is ordinary memory, and work whose thread doesn't start is done by the others.
+    `gpu_parquet_host_simulate()` makes each of these fail. `.onUnload()` frees the pinned slots.
   - `parquet_pages.hpp` and `parquet_snappy.hpp` read untrusted bytes. They need neither libcudf nor
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took.

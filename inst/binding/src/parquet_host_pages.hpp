@@ -7,6 +7,7 @@
 
 #include <sys/stat.h>
 
+#include <compare>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -16,7 +17,7 @@ namespace cuplyr {
 
 // The host route can't go on. Not `needed`: read the files without it, from new footers, and libcudf
 // says what is wrong with them, if anything is. `needed`: a chunk that libcudf would decompress only
-// in part, so its answer would be wrong; the read has to fail.
+// in part, or may, so its answer would be wrong; the read has to fail.
 struct HostPagesError {
     std::string file;
     const char* why;
@@ -35,14 +36,14 @@ struct FileId {
     }
 };
 
-// A condition of the read's filter: `column <op> value` on a whole-number column, in the file's unit.
-struct HostBound {
-    std::string column;
-    std::string op;  // EQUAL, NOT_EQUAL, LESS, LESS_EQUAL, GREATER or GREATER_EQUAL
-    int64_t value;
+// A column chunk of the read, by its place in the footers.
+struct HostChunkId {
+    size_t file = 0, group = 0, column = 0;
+    auto operator<=>(const HostChunkId&) const = default;
 };
 
 enum class HostUse {
+    Alone,   // none: every chunk is libcudf's. One it would decompress in part is an error.
     Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...)
     Rule,    // those, and the ones estimated to be faster on the host
     All      // every chunk with a codec the host has (tests)
@@ -53,38 +54,42 @@ struct HostRequest {
     std::vector<std::string> paths;
     std::vector<FileId> ids;           // the paths' files, taken before libcudf opened them
     std::vector<std::string> columns;  // top-level names, the filter's too; empty: all
-    std::vector<HostBound> filter;     // conditions that every row read meets
-    int64_t num_rows = -1;             // the first so many rows only; below 0: all
+    std::vector<HostChunkId> several;  // the chunks libcudf would decompress in part, as far as known
     HostUse use = HostUse::Rule;
-    bool look_first = false;           // look at every page before libcudf reads: see HostPagesNeeded
     int threads = 0;                   // the most to use; 0: none but the caller's
+};
+
+// Thrown from the read: chunks that were left to libcudf and that it would decompress in part. The read has
+// to start again, with them in HostRequest::several. (They are found while their bytes are on the way to the
+// GPU, before libcudf decompresses anything.)
+struct HostPagesNeeded {
+    std::vector<HostChunkId> chunks;
 };
 
 struct HostPages;  // one read's work
 
-// Thrown from the read, or by parquet_host_finish(): a chunk that was left to libcudf is one it would
-// decompress in part. The read has to start again with `look_first`. (The look comes after libcudf has
-// read the bytes and before it decompresses them: they are in the page cache then, so that a cold file
-// isn't waited for twice.)
-struct HostPagesNeeded {};
-
 struct HostPlan {
     std::shared_ptr<HostPages> work;  // null: nothing was changed
-    bool needed = false;              // some chunk must not go to libcudf as it is
-    int64_t row_groups = 0;           // how many row groups were looked at
+    bool taken = false;               // some chunk is made on the host
 };
 
 // Turns `sources` and `metas` (libcudf's sources of the files and its parse of their footers) into
-// those of a read in which the host decompresses some column chunks. Row groups the filter's statistics
-// rule out, and those after `num_rows`, are not looked at. Throws HostPagesError, here or from the read.
+// those of a read in which the host decompresses some column chunks. Only the chunks libcudf then asks for
+// are read. Throws HostPagesError, here or from the read. The plan has to outlive the read.
 HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<cudf::io::datasource>>& sources,
                            std::vector<cudf::io::parquet::FileMetaData>& metas);
 
-// After the read: looks at the pages if the read didn't come to it.
-void parquet_host_finish(const HostPlan& plan);
-
 // How many column chunks the host has decompressed.
 int parquet_host_chunks(const HostPlan& plan);
+
+// The pinned memory kept between reads, in bytes; freeing it returns what there was.
+size_t parquet_host_pinned();
+size_t parquet_host_release();
+
+// For the tests: lets every pinned allocation, every start of a thread or every open() of a file fail.
+// Frees the pinned memory and returns the old setting.
+enum class HostSimulate { None, Pinned, Threads, Open };
+HostSimulate parquet_host_simulate(HostSimulate what);
 
 }  // namespace cuplyr
 

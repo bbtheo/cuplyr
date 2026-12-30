@@ -9,12 +9,14 @@
 // chunks are worth it.
 //
 // Some chunks must come this way: libcudf decompresses only the first member of a gzip page, and only
-// the first frame of a zstd page, and says nothing (#424). needs_host() finds them, once libcudf has read
-// the file and before it decompresses; the read then starts again.
+// the first frame of a zstd page, and says nothing (#424). So the ranges with gzip and zstd chunks that are
+// left to libcudf are read here too, and PageLook goes over their pages while the bytes pass. When it finds
+// such a page, the read starts again with that chunk made here.
 //
 // A page this file doesn't take (a malformed header, sizes that don't fit, bytes that don't
 // decompress) throws HostPagesError, and the caller reads the files with libcudf alone: every error of
-// a bad file is libcudf's own. The one exception is a page that had to come this way.
+// a bad file is libcudf's own. A footer entry that makes no sense is libcudf's to refuse as well, so no
+// chunk of such a read is taken. The one exception is a page that had to come this way.
 
 #include "parquet_host_pages.hpp"
 
@@ -32,6 +34,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
@@ -41,6 +44,8 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -57,6 +62,9 @@ constexpr size_t kSlotBytes = size_t(5) << 18;    // a pinned slot (1.25 MB); a 
 constexpr size_t kUnitBytes = size_t(512) << 10;  // pages are handed out in runs of about this much output
 constexpr size_t kReadAhead = size_t(128) << 10;
 constexpr int kMaxThreads = 16;
+constexpr size_t kPassing = 8;                    // slots for ranges that are only looked at
+
+HostSimulate simulated = HostSimulate::None;      // set by the tests
 
 // ---------------------------------------------------------------- codecs
 
@@ -69,7 +77,7 @@ size_t most_per_byte(Compression c) {
     switch (c) {
     case Compression::SNAPPY: return 32;         // 64 bytes from a 3-byte copy
     case Compression::GZIP: return 1040;         // 258 bytes from 2 bits
-    default: return size_t(1) << 17;             // a zstd block: 128 KB from 4 bytes
+    default: return size_t(1) << 17;             // a zstd block: 128 KB from 4 bytes (and no claim for the others)
     }
 }
 
@@ -111,84 +119,108 @@ struct Buffer {
     }
 };
 
+// A file of the read. libcudf's source has it open; a descriptor of our own (Reader) is quicker for small
+// pieces, but there may be none left, or the path may name another file by now.
 struct File {
     std::string path;
-    int fd = -1;
-    size_t size = 0;
-    // libcudf has parsed the footer of `id`: a path that names another file by now, or a file written to
-    // since, would give pages that don't belong to that footer.
-    File(const std::string& name, const FileId& id) : path(name), fd(::open(name.c_str(), O_RDONLY | O_CLOEXEC)) {
-        struct stat st;
-        if (fd < 0) throw PageError{"it can't be opened"};
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !id.same(st)) {
-            ::close(fd);
-            throw PageError{"it changed while it was read"};
-        }
-        size = size_t(st.st_size);
-    }
-    ~File() { ::close(fd); }
-    File(const File&) = delete;
-    File& operator=(const File&) = delete;
+    FileId id;
+    cudf::io::datasource* source;
+    size_t size;
+};
 
-    void read(size_t off, size_t n, uint8_t* d) const {
-        if (off > size || n > size - off) throw PageError{"it is shorter than its footer says"};
+// Bytes that a file doesn't give.
+struct ReadError : PageError {};
+
+// One thread's way to the files: it keeps the last one open, so there are never more descriptors than
+// threads.
+class Reader {
+public:
+    Reader() = default;
+    ~Reader() { close(); }
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+
+    void read(const File& f, size_t off, size_t n, uint8_t* d) {
+        if (off > f.size || n > f.size - off) throw ReadError{{"it is shorter than its footer says"}};
+        open(f);
+        if (fd_ < 0) {
+            if (n > 0 && f.source->host_read(off, n, d) != n) throw ReadError{{"it can't be read"}};
+            return;
+        }
         while (n > 0) {
-            const ssize_t k = ::pread(fd, d, n, off_t(off));
+            const ssize_t k = ::pread(fd_, d, n, off_t(off));
             if (k < 0 && errno == EINTR) continue;
-            if (k <= 0) throw PageError{"it can't be read"};
+            if (k <= 0) throw ReadError{{"it can't be read"}};
             d += k, off += size_t(k), n -= size_t(k);
         }
     }
     // Is some of a range not in the page cache? (Not only its end: reading the footer brings in what lies
-    // before it.)
-    bool cold(size_t off, size_t n) const {
+    // before it.) Without a descriptor: no.
+    bool cold(const File& f, size_t off, size_t n) {
 #ifdef RWF_NOWAIT
-        if (n == 0) return false;
+        open(f);
+        if (n == 0 || fd_ < 0) return false;
         for (size_t at : {off, off + n / 2, off + n - 1}) {
             char c;
             iovec v{&c, 1};
-            if (preadv2(fd, &v, 1, off_t(at), RWF_NOWAIT) < 0 && errno == EAGAIN) return true;
+            if (preadv2(fd_, &v, 1, off_t(at), RWF_NOWAIT) < 0 && errno == EAGAIN) return true;
         }
-        return false;
-#else
-        return false;
 #endif
+        return false;
     }
     // Starts reading a cold range. In pieces: the kernel cuts each request to its read-ahead window
     // (128 KB unless set otherwise) and forgets the rest.
-    void prefetch(size_t off, size_t n) const {
-        if (!cold(off, n)) return;
+    void prefetch(const File& f, size_t off, size_t n) {
+        if (!cold(f, off, n)) return;
         for (size_t k = 0; k < n; k += kReadAhead) {
-            posix_fadvise(fd, off_t(off + k), off_t(std::min(kReadAhead, n - k)), POSIX_FADV_WILLNEED);
+            posix_fadvise(fd_, off_t(off + k), off_t(std::min(kReadAhead, n - k)), POSIX_FADV_WILLNEED);
         }
+    }
+
+private:
+    const File* file_ = nullptr;
+    int fd_ = -1;
+    void close() {
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = -1;
+    }
+    void open(const File& f) {
+        if (file_ == &f) return;
+        close();
+        file_ = &f;
+        if (simulated == HostSimulate::Open) return;
+        fd_ = ::open(f.path.c_str(), O_RDONLY | O_CLOEXEC);
+        struct stat st;
+        if (fd_ >= 0 && (fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode) || !f.id.same(st))) close();
     }
 };
 
-struct Chunk {                      // a column chunk the host decompresses
-    std::shared_ptr<const File> file;
+struct Chunk {                      // a column chunk
+    HostChunkId id;
+    const File* file = nullptr;
     size_t at = 0, len = 0;         // in the real file
     int64_t values = 0;
     Compression codec = Compression::UNCOMPRESSED;
     bool needed = false;            // see HostPagesError
-    size_t vat = 0, vlen = 0;       // where libcudf sees it
+    size_t vat = 0, vlen = 0;       // where libcudf sees one that is made here
 };
 
 // A look at a file through a KB of it, for small pieces that lie close together. (4 KB made the look at
 // every page a third slower, 512 bytes made it two reads per gzip page.)
 constexpr size_t kWindow = 1024;
 struct Window {
+    Reader& reader;
     const File& file;
     size_t end;            // nothing past this is read
     size_t from = 0, to = 0;
     Buffer buf;
-    Window(const File& f, size_t limit) : file(f), end(limit) {}
-    // The `n` bytes at `at`, or nullptr when they aren't all before the end.
+    Window(Reader& r, const File& f, size_t limit) : reader(r), file(f), end(limit) {}
+    // The `n` bytes at `at`, which are before the end.
     const uint8_t* get(size_t at, size_t n) {
-        if (at > end || n > end - at) return nullptr;
         if (at < from || at + n > to) {
             const size_t len = std::min(std::max(n, kWindow), end - at);
             to = 0;
-            file.read(at, len, buf.need(len));
+            reader.read(file, at, len, buf.need(len));
             from = at, to = at + len;
         }
         return buf.p.get() + (at - from);
@@ -196,24 +228,23 @@ struct Window {
     size_t left(size_t at) const { return to - at; }  // bytes there from `at` on, after get(at, ...)
 };
 
-// Reads the header of the page at `at`; returns its length.
+// Reads the header of the page at `at`, which is before the window's end; returns its length.
 size_t header_at(Window& w, size_t at, Page& pg) {
     const uint8_t* p = w.get(at, std::min(size_t(512), w.end - at));
     for (size_t n = w.left(at);; n = std::min(n * 16, w.end - at), p = w.get(at, n)) {
         try {
             return parse_page_header(p, n, pg);
         } catch (const PageHeaderShort&) {
-            // (long statistics)
-            if (n == w.end - at || n > (size_t(1) << 24)) throw PageError{"a page header runs past its column chunk"};
+            if (n == w.end - at || n > kLongestHeader) throw PageError{"a page header runs past its column chunk"};
         }
     }
 }
 
-// Calls on(page, window) for the pages of a chunk, in order, until it returns false.
-template <class F>
-void each_page(const Chunk& c, F&& on) {
-    Window w(*c.file, c.at + c.len);
-    size_t at = c.at;
+// The pages of a chunk, each with its place in the chunk made here, and that chunk's size.
+std::pair<std::vector<Page>, size_t> pages_of(const Chunk& c, Reader& reader) {
+    std::vector<Page> pages;
+    size_t out = 0, at = c.at;
+    Window w(reader, *c.file, c.at + c.len);
     for (int64_t seen = 0; seen < c.values;) {
         if (at >= w.end) throw PageError{"a column chunk ends before its last value"};
         Page pg;
@@ -221,44 +252,29 @@ void each_page(const Chunk& c, F&& on) {
         if (pg.comp > w.end - pg.in) throw PageError{"a page runs past its column chunk"};
         at = pg.in + pg.comp;
         seen += pg.values;
-        if (!on(pg, w)) return;
-    }
-}
-
-// Would libcudf decompress only a part of some page? One small read per page: the end of a page and the
-// header of the next lie together. A chunk whose pages can't be followed is left to libcudf.
-bool needs_host(const Chunk& c) {
-    bool several = false;
-    try {
-        each_page(c, [&](const Page& pg, Window& w) {
-            const size_t at = pg.in + pg.raw, n = pg.comp - pg.raw, want = pg.unc - pg.raw;
-            if (!pg.packed || want == 0) return true;
-            if (c.codec == Compression::ZSTD) {
-                several = zstd_several(at, n, want, [&w](size_t off, size_t len) { return w.get(off, len); });
-            } else {
-                const size_t front = std::min(n, kGzipFront);
-                several = n < kGzipLeast || gzip_second(w.get(at, front), front) || !gzip_last_is(w.get(at + n - 4, 4), want);
-            }
-            return !several;
-        });
-    } catch (const PageError&) {
-    }
-    return several;
-}
-
-// The pages of a chunk, each with its place in the chunk made here, and that chunk's size.
-std::pair<std::vector<Page>, size_t> pages_of(const Chunk& c) {
-    std::vector<Page> pages;
-    size_t out = 0;
-    each_page(c, [&](Page& pg, Window&) {
         const size_t n = pg.comp - pg.raw, want = pg.unc - pg.raw;
         if (pg.packed ? want / most_per_byte(c.codec) > n : want != n) throw PageError{"a page of an impossible size"};
         pg.out = out;
         out += pg.head.size() + pg.unc;
         pages.push_back(std::move(pg));
-        return true;
-    });
+        if (seen > c.values || (seen == c.values && at != w.end)) throw PageError{"a column chunk with more than its footer says"};
+    }
     return {std::move(pages), out};
+}
+
+PageLook look_of(const Chunk& c) { return PageLook(c.at, c.len, c.codec == Compression::GZIP); }
+
+// Would libcudf decompress only a part of some page of the chunk? Reads it for that alone.
+bool look_at(const Chunk& c, Reader& reader) {
+    PageLook look = look_of(c);
+    uint8_t piece[kWindow];
+    for (size_t at = c.at; at < c.at + c.len; at = look.next()) {
+        const size_t n = std::min(kWindow, c.at + c.len - at);
+        reader.read(*c.file, at, n, piece);
+        const PageLook::State s = look.feed(piece, at, n);
+        if (s != PageLook::More) return s == PageLook::Several;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------- threads
@@ -271,7 +287,10 @@ void with_threads(int n, F&& f) {
     std::vector<std::thread> pool;
     try {
         pool.reserve(size_t(std::max(n - 1, 0)));
-        for (int i = 1; i < n; ++i) pool.emplace_back([&f, i] { f(i); });
+        for (int i = 1; i < n; ++i) {
+            if (simulated == HostSimulate::Threads) throw std::system_error(EAGAIN, std::generic_category());
+            pool.emplace_back([&f, i] { f(i); });
+        }
     } catch (...) {
     }
     f(0);
@@ -298,91 +317,67 @@ void each_index(int threads, size_t n, F&& f) {
     if (err) std::rethrow_exception(err);
 }
 
-// ---------------------------------------------------------------- chunks left to libcudf
+// ---------------------------------------------------------------- slots
 
-constexpr double kLookMs = 0.0005;  // needs_host() per page, on one thread
-
-// A chunk to look at. Its file is opened for the look only.
-struct Look {
-    std::string path;
-    FileId id;
-    size_t file;       // the files' order
-    Chunk chunk;       // (without its file)
-    double pages;      // about
-};
-
-// needs_host() of each. In parts, so that not every file is open at once.
-std::vector<char> look_at(const std::vector<Look>& all, int threads) {
-    std::vector<char> hit(all.size(), 0);
-    constexpr size_t kPart = 256;
-    for (size_t from = 0; from < all.size(); from += kPart) {
-        const size_t n = std::min(kPart, all.size() - from);
-        std::vector<Chunk> part;
-        double ms = 0;
-        for (size_t k = 0; k < n; ++k) {
-            const Look& l = all[from + k];
-            Chunk c = l.chunk;
-            if (k > 0 && all[from + k - 1].file == l.file) {
-                c.file = part.back().file;
-            } else {
-                try {
-                    c.file = std::make_shared<const File>(l.path, l.id);
-                } catch (const PageError& e) {
-                    throw HostPagesError{l.path, e.why, false};
-                }
-            }
-            part.push_back(std::move(c));
-            ms += kLookMs * l.pages;
-        }
-        // (a thread for every 0.3 ms: starting more made ordinary files slower)
-        each_index(std::min(threads, 1 + int(std::min(ms / 0.3, 64.0))), n, [&](size_t k) { hit[from + k] = needs_host(part[k]); });
-    }
-    return hit;
-}
-
-// ---------------------------------------------------------------- pinned slots
-
-// Two slots per thread, kept between reads (10 MB with the default four threads) and never freed: CUDA
-// may be gone at exit. They need no lock. A read runs on R's one thread, from the .Call to its return,
-// and HostPages::run() joins its threads before it returns, so thread i of the one run there can be is
-// alone with slots 2i and 2i + 1. A copy that is still under way from the last run is waited for.
+// Pinned buffers, kept between reads: two per thread, and kPassing for the ranges that are only looked at,
+// which share the threads' when these have nothing to do.
+// They need no lock. A read runs on R's one thread, from the .Call to its return, and HostPages::run()
+// joins its threads before it returns, so each slot has one user. A copy that is still under way from the
+// last run is waited for. A slot that can't be pinned is ordinary memory for the rest of the read, and its
+// copies are waited for at once.
 struct Slot {
     uint8_t* p = nullptr;
     cudaEvent_t done = nullptr;
-    bool pending = false;
-};
-Slot* slots() {
-    static Slot* s = new Slot[2 * kMaxThreads];
-    return s;
-}
+    bool pinned = false, pending = false;
 
-void check(cudaError_t e, const char* why) {
-    if (e != cudaSuccess) throw PageError{why};
-}
-
-// A thread's way to the device.
-struct Lane {
-    Slot* mine;
-    int turn = 0;
-    // The slot to fill next.
-    uint8_t* open() {
-        Slot& s = mine[turn];
-        if (!s.p) check(cudaMallocHost(reinterpret_cast<void**>(&s.p), kSlotBytes), "no pinned memory");
-        if (!s.done) check(cudaEventCreateWithFlags(&s.done, cudaEventDisableTiming), "no CUDA event");
-        if (s.pending) check(cudaEventSynchronize(s.done), "a copy to the GPU failed");
-        s.pending = false;
-        return s.p;
+    void ready() {
+        if (pending && cudaEventSynchronize(done) != cudaSuccess) throw PageError{"a copy to the GPU failed"};
+        pending = false;
+        if (p) return;
+        pinned = simulated != HostSimulate::Pinned &&
+                 (done || cudaEventCreateWithFlags(&done, cudaEventDisableTiming) == cudaSuccess) &&
+                 cudaMallocHost(reinterpret_cast<void**>(&p), kSlotBytes) == cudaSuccess;
+        if (!pinned) p = new uint8_t[kSlotBytes];
     }
     // Queues the copy of its first `n` bytes.
     void send(uint8_t* dst, size_t n, cudaStream_t stream) {
-        Slot& s = mine[turn];
-        check(cudaMemcpyAsync(dst, s.p, n, cudaMemcpyHostToDevice, stream), "a copy to the GPU failed");
-        const cudaError_t e = cudaEventRecord(s.done, stream);
-        if (e != cudaSuccess) {  // (nothing would tell when the slot is free again)
-            cudaStreamSynchronize(stream);
-            check(e, "a copy to the GPU failed");
+        cudaError_t e = cudaMemcpyAsync(dst, p, n, cudaMemcpyHostToDevice, stream);
+        if (e == cudaSuccess && pinned && (e = cudaEventRecord(done, stream)) == cudaSuccess) {
+            pending = true;
+            return;
         }
-        s.pending = true;
+        // (nothing else would tell when the slot is free again)
+        const cudaError_t s = cudaStreamSynchronize(stream);
+        if (e != cudaSuccess || s != cudaSuccess) throw PageError{"a copy to the GPU failed"};
+    }
+    // Returns how much pinned memory it gave back.
+    size_t release() {
+        if (pending) cudaEventSynchronize(done);
+        const size_t had = pinned && p ? kSlotBytes : 0;
+        if (pinned) cudaFreeHost(p);
+        else delete[] p;
+        if (done) cudaEventDestroy(done);
+        *this = Slot{};
+        return had;
+    }
+};
+// (never freed by a static destructor: CUDA may be gone at exit)
+using Slots = std::array<Slot, 2 * kMaxThreads + kPassing>;
+Slots& slots() {
+    static auto* const s = new Slots;
+    return *s;
+}
+
+// A thread's way to the device: two slots in turn.
+struct Lane {
+    Slot* mine;
+    int turn = 0;
+    uint8_t* open() {
+        mine[turn].ready();
+        return mine[turn].p;
+    }
+    void send(uint8_t* dst, size_t n, cudaStream_t stream) {
+        mine[turn].send(dst, n, stream);
         turn ^= 1;
     }
 };
@@ -391,33 +386,99 @@ struct Lane {
 
 // ---------------------------------------------------------------- one read's work
 
-struct HostPages {
-    using Source = cudf::io::datasource;
+// A range of a file libcudf asked for that is read here, for the chunks in it that have to be looked at.
+struct Range {
+    const File* file;
+    size_t at, len;
+    uint8_t* dst;
+    cudaStream_t stream;
+    size_t look, looks;  // the first of them in HostPages::looks, and their number
+};
 
-    // A range libcudf asked for: one of the chunks made here, or `len` bytes at `at` of a file.
+// Reads such ranges into slots, a few pieces at a time and in order, looks at the pages in each piece and
+// sends it on. libcudf's source reads on threads of its own; the one that calls this waits, looks and
+// queues the copies.
+class Passing {
+public:
+    std::vector<HostChunkId> several;  // the looks that found a page of several parts
+
+    ~Passing() { wait(); }
+    void add(const Range& r, const std::vector<Chunk>& looks, Slot* slots) {
+        for (size_t k = 0; k < r.len; k += kSlotBytes) {
+            if (flying_.size() == kPassing) land(looks);
+            Slot& s = slots[turn_];
+            turn_ = (turn_ + 1) % kPassing;
+            s.ready();
+            const size_t n = std::min(kSlotBytes, r.len - k);
+            flying_.push_back({r, r.at + k, n, &s, r.file->source->host_read_async(r.at + k, n, s.p)});
+        }
+    }
+    void finish(const std::vector<Chunk>& looks) {
+        while (!flying_.empty()) land(looks);
+    }
+    // For the reads that are under way: they write to their slots.
+    void wait() {
+        for (Piece& p : flying_) {
+            if (p.got.valid()) p.got.wait();
+        }
+        flying_.clear();
+    }
+
+private:
+    struct Piece {
+        Range range;
+        size_t at, n;
+        Slot* slot;
+        std::future<size_t> got;
+    };
+    std::deque<Piece> flying_;
+    size_t turn_ = 0;
+    size_t look_ = 0;                // the look that the next piece may hold bytes of
+    std::optional<PageLook> state_;  // that look, if it has begun
+
+    void land(const std::vector<Chunk>& looks) {
+        Piece& p = flying_.front();
+        if (p.got.get() != p.n) throw ReadError{{"it can't be read"}};
+        const Range& r = p.range;
+        if (p.at == r.at) look_ = r.look, state_.reset();
+        for (; look_ < r.look + r.looks && looks[look_].at < p.at + p.n; ++look_, state_.reset()) {
+            const Chunk& c = looks[look_];
+            if (!state_) state_.emplace(look_of(c));
+            const size_t from = std::max(c.at, p.at), to = std::min(c.at + c.len, p.at + p.n);
+            if (state_->feed(p.slot->p + (from - p.at), from, to - from) == PageLook::Several) several.push_back(c.id);
+            if (to < c.at + c.len) break;  // (it goes on in the next piece)
+        }
+        p.slot->send(r.dst + (p.at - r.at), p.n, r.stream);
+        flying_.pop_front();
+    }
+};
+
+struct HostPages {
+    // A chunk libcudf asked for, to be made here.
     struct Job {
         const Chunk* chunk;
-        Source* file;
-        size_t at, len;
         uint8_t* dst;
         cudaStream_t stream;
     };
-    // A piece of a job for one thread: a run of pages, or a range of the file.
+    // A run of its pages, for one thread.
     struct Unit {
         const Job* job;
         std::vector<Page> pages;
         size_t at, len;     // in the file
         size_t bytes;       // on the device
     };
-
     int threads = 1;
-    std::vector<Chunk> chunks;            // of all files, in file and column order
+    std::vector<File> files;
+    std::vector<Chunk> chunks;            // made here: in file and column order, so by vat
+    std::vector<Chunk> looks;             // gzip and zstd chunks left to libcudf, by file and place
     std::vector<Job> jobs;                // asked for and not done yet
+    std::vector<Range> ranges;            // asked for and not passed on yet
     std::vector<std::future<size_t>> own; // reads that libcudf's own sources do
+    Passing passing;
+    std::vector<cudaStream_t> streams;    // of what was asked for
+    std::exception_ptr broken;            // why `passing` stopped
     int done = 0;                         // chunks decompressed
     bool odd = false;                     // libcudf asked for something that isn't whole chunks
-    std::vector<Look> looks;              // chunks left to libcudf, not looked at yet
-    int look_threads = 1;
     std::thread reader;
 
     HostPages() = default;
@@ -425,6 +486,9 @@ struct HostPages {
     HostPages& operator=(const HostPages&) = delete;
     ~HostPages() {
         if (reader.joinable()) reader.join();
+        for (Slot& s : slots()) {
+            if (s.p && !s.pinned) s.release();  // (the next read tries again)
+        }
     }
 
     // A cold file: the disk starts on the chunks while libcudf gets ready for its first read. (On one
@@ -432,11 +496,13 @@ struct HostPages {
     void read_ahead() {
         const size_t step = 1 + chunks.size() / 16;  // (a look at some of them)
         bool cold = false;
-        for (size_t i = 0; i < chunks.size() && !cold; i += step) cold = chunks[i].file->cold(chunks[i].at, chunks[i].len);
-        if (!cold) return;
+        Reader r;
+        for (size_t i = 0; i < chunks.size() && !cold; i += step) cold = r.cold(*chunks[i].file, chunks[i].at, chunks[i].len);
+        if (!cold || simulated == HostSimulate::Threads) return;
         try {
             reader = std::thread([this] {
-                for (const Chunk& c : chunks) c.file->prefetch(c.at, c.len);
+                Reader mine;
+                for (const Chunk& c : chunks) mine.prefetch(*c.file, c.at, c.len);
             });
         } catch (const std::exception&) {  // (no thread: the pages are read when they are needed)
         }
@@ -444,8 +510,8 @@ struct HostPages {
 
     // What the threads of one run share.
     struct Work {
-        std::vector<const Job*> chunks;   // to be cut into units, the first `next` are taken
-        size_t next = 0;
+        std::vector<Job> todo;
+        size_t next = 0;                  // the jobs before it are cut into units, or being cut
         int cutting = 0;                  // threads that are at it
         std::deque<Unit> units;
         std::optional<HostPagesError> error;
@@ -454,18 +520,17 @@ struct HostPages {
 
         void fail(const Job* j, const char* why) {
             const std::lock_guard<std::mutex> l(mu);
-            const bool known = j != nullptr && j->chunk != nullptr;
             // (a needed chunk's error is the one that counts)
-            if (!error || (known && j->chunk->needed && !error->needed)) {
-                error = HostPagesError{known ? j->chunk->file->path : std::string(), why, known && j->chunk->needed};
+            if (!error || (j && j->chunk->needed && !error->needed)) {
+                error = HostPagesError{j ? j->chunk->file->path : std::string(), why, j && j->chunk->needed};
             }
             more.notify_all();
         }
     };
 
-    static std::vector<Unit> cut(const Job& j) {
+    static std::vector<Unit> cut(const Job& j, Reader& reader) {
         const Chunk& c = *j.chunk;
-        auto [pages, bytes] = pages_of(c);
+        auto [pages, bytes] = pages_of(c, reader);
         if (bytes > c.vlen) throw PageError{"a column chunk is larger than its footer says"};
         std::vector<Unit> out;
         for (Page& pg : pages) {
@@ -479,20 +544,22 @@ struct HostPages {
         return out;
     }
 
-    static void make(const Unit& u, Lane& lane, Buffer& in, Buffer& large) {
+    // What one thread has for itself.
+    struct Hand {
+        Lane lane;
+        Reader reader;
+        Buffer in, large;
+    };
+
+    static void make(const Unit& u, Hand& h) {
         const Job& j = *u.job;
-        if (!j.chunk) {
-            uint8_t* const to = lane.open();
-            if (j.file->host_read(u.at, u.len, to) != u.len) throw PageError{"it can't be read"};
-            return lane.send(j.dst + (u.at - j.at), u.len, j.stream);
-        }
         const Chunk& c = *j.chunk;
-        c.file->read(u.at, u.len, in.need(u.len));
+        h.reader.read(*c.file, u.at, u.len, h.in.need(u.len));
         const bool fits = u.bytes + kSnappySlack <= kSlotBytes;
-        uint8_t* const made = fits ? lane.open() : large.need(u.bytes + kSnappySlack);
+        uint8_t* const made = fits ? h.lane.open() : h.large.need(u.bytes + kSnappySlack);
         uint8_t* o = made;
         for (const Page& pg : u.pages) {
-            const uint8_t* s = in.p.get() + (pg.in - u.at);
+            const uint8_t* s = h.in.p.get() + (pg.in - u.at);
             std::memcpy(o, pg.head.data(), pg.head.size());
             o += pg.head.size();
             const size_t plain = pg.packed ? pg.raw : pg.unc;
@@ -501,35 +568,34 @@ struct HostPages {
             o += pg.unc;
         }
         uint8_t* const dst = j.dst + u.pages.front().out;
-        if (fits) return lane.send(dst, u.bytes, j.stream);
+        if (fits) return h.lane.send(dst, u.bytes, j.stream);
         for (size_t k = 0; k < u.bytes; k += kSlotBytes) {
             const size_t n = std::min(kSlotBytes, u.bytes - k);
-            std::memcpy(lane.open(), made + k, n);
-            lane.send(dst + k, n, j.stream);
+            std::memcpy(h.lane.open(), made + k, n);
+            h.lane.send(dst + k, n, j.stream);
         }
     }
 
     // One thread's part: cut chunks into units while there are any, then make units.
     static void take_part(Work& w, int id, int device) {
-        Lane lane{slots() + 2 * id};
-        Buffer in, large;
+        Hand h{Lane{&slots()[size_t(2 * id)]}, {}, {}, {}};
         const Job* job = nullptr;
         try {
-            if (id > 0) check(cudaSetDevice(device), "no CUDA device");  // (a new thread starts on device 0)
+            if (id > 0 && cudaSetDevice(device) != cudaSuccess) throw PageError{"no CUDA device"};  // (a new thread starts on device 0)
             for (;;) {
                 std::unique_lock<std::mutex> l(w.mu);
-                w.more.wait(l, [&w] { return w.error || w.next < w.chunks.size() || !w.units.empty() || w.cutting == 0; });
+                w.more.wait(l, [&w] { return w.error || w.next < w.todo.size() || !w.units.empty() || w.cutting == 0; });
                 if (w.error) return;
-                if (w.next < w.chunks.size()) {
-                    job = w.chunks[w.next++];
+                if (w.next < w.todo.size()) {
+                    job = &w.todo[w.next++];
                     ++w.cutting;
                     l.unlock();
-                    std::vector<Unit> got = cut(*job);
+                    std::vector<Unit> got = cut(*job, h.reader);
                     l.lock();
                     --w.cutting;
+                    // The units are made about in the file's order, which the disk's read-ahead follows, but for
+                    // those of a page larger than a slot: they are first, or the last thread would be alone with one.
                     for (Unit& u : got) {
-                        // in file order, which the disk's read-ahead follows; only a page larger than a slot
-                        // goes first, so that no thread starts on one when the others are done
                         if (u.bytes + kSnappySlack > kSlotBytes) w.units.push_front(std::move(u));
                         else w.units.push_back(std::move(u));
                     }
@@ -539,7 +605,7 @@ struct HostPages {
                     w.units.pop_front();
                     l.unlock();
                     job = u.job;
-                    make(u, lane, in, large);
+                    make(u, h);
                 } else {
                     return;
                 }
@@ -553,22 +619,58 @@ struct HostPages {
         }
     }
 
-    void look() {
-        const std::vector<Look> all = std::exchange(looks, {});
-        if (all.empty()) return;
-        const std::vector<char> hit = look_at(all, look_threads);
-        if (std::find(hit.begin(), hit.end(), 1) != hit.end()) throw HostPagesNeeded{};
+    // libcudf asks for a range to look at. With nothing to make it begins at once, as libcudf's own source
+    // would; else run()'s first thread does it beside the others.
+    void ask(const Range& r) {
+        note(r.stream);
+        if (!chunks.empty() || broken) return ranges.push_back(r);
+        try {
+            passing.add(r, looks, &slots()[0]);
+        } catch (...) {
+            broken = std::current_exception();
+        }
+    }
+    void note(cudaStream_t s) {
+        if (std::find(streams.begin(), streams.end(), s) == streams.end()) streams.push_back(s);
     }
 
     // Everything libcudf has asked for so far. When this throws, nothing is left that writes to its buffers.
     void run() {
-        std::exception_ptr err;
-        const std::vector<Job> todo = std::exchange(jobs, {});
-        try {
-            if (!todo.empty() || odd) run(todo);
-        } catch (...) {
-            err = std::current_exception();
+        if (streams.empty() && own.empty() && !odd) return;
+        Work w;
+        w.todo = std::exchange(jobs, {});
+        std::exception_ptr err = std::exchange(broken, nullptr);
+        if (odd) w.error = HostPagesError{"", "an unexpected read", false};
+        if (!w.error && !err) {
+            int device = 0;
+            cudaGetDevice(&device);
+            const int n = int(std::min(size_t(threads), std::max(size_t(1), 8 * w.todo.size())));
+            const auto pass_on = [&] {
+                try {
+                    for (const Range& r : ranges) passing.add(r, looks, &slots()[2 * size_t(n)]);
+                    passing.finish(looks);
+                } catch (...) {
+                    err = std::current_exception();
+                    w.fail(nullptr, "");
+                }
+            };
+            with_threads(n, [&](int id) {
+                if (id == 0) pass_on();
+                take_part(w, id, device);
+            });
         }
+        passing.wait();
+        ranges.clear();
+        if (err) {
+            try {
+                std::rethrow_exception(err);
+            } catch (const PageError& e) {
+                if (!w.error || !w.error->needed) w.error = HostPagesError{"", e.why, false};
+            } catch (...) {
+                if (!w.error || !w.error->needed) w.error = HostPagesError{"", "a file can't be read", false};
+            }
+        }
+        err = w.error ? std::make_exception_ptr(*w.error) : nullptr;
         for (auto& f : std::exchange(own, {})) {
             try {
                 f.get();
@@ -576,47 +678,38 @@ struct HostPages {
                 if (!err) err = std::current_exception();
             }
         }
+        if (!err && !passing.several.empty()) err = std::make_exception_ptr(HostPagesNeeded{passing.several});
+        const std::vector<cudaStream_t> used = std::exchange(streams, {});
         if (!err) {
-            try {
-                look();
-            } catch (...) {
-                err = std::current_exception();
-            }
+            done += int(w.todo.size());
+            return;
         }
-        if (!err) return;
-        for (const Job& j : todo) cudaStreamSynchronize(j.stream);
+        for (cudaStream_t s : used) cudaStreamSynchronize(s);
         std::rethrow_exception(err);
-    }
-
-    void run(const std::vector<Job>& todo) {
-        if (odd) throw HostPagesError{"", "an unexpected read", false};
-        Work w;
-        for (const Job& j : todo) {
-            if (j.chunk) {
-                w.chunks.push_back(&j);
-                continue;
-            }
-            for (size_t k = 0; k < j.len; k += kSlotBytes) {
-                const size_t n = std::min(kSlotBytes, j.len - k);
-                w.units.push_back(Unit{&j, {}, j.at + k, n, n});
-            }
-        }
-        int device = 0;
-        cudaGetDevice(&device);
-        const size_t most = 8 * w.chunks.size() + w.units.size();
-        with_threads(int(std::min(size_t(threads), most)), [&](int id) { take_part(w, id, device); });
-        if (w.error) throw *w.error;
-        done += int(w.chunks.size());
     }
 };
 
 namespace {
 
+// The place in `v`, ordered by `at`, of the first element that isn't before `x`.
+template <class At>
+size_t first_from(const std::vector<Chunk>& v, size_t from, size_t to, size_t x, At&& at) {
+    const auto b = v.begin();
+    return size_t(std::partition_point(b + std::ptrdiff_t(from), b + std::ptrdiff_t(to), [&](const Chunk& c) { return at(c) < x; }) - b);
+}
+
+// The part of HostPages::chunks or ::looks that is of one file.
+struct Part { size_t from = 0, to = 0; };
+
 // libcudf's source of a file, with chunks made here past its end.
 class HostSource : public cudf::io::datasource {
 public:
-    HostSource(std::shared_ptr<HostPages> work, std::unique_ptr<cudf::io::datasource> file, size_t first, size_t count, size_t size)
-        : work_(std::move(work)), file_(std::move(file)), first_(first), count_(count), size_(size) {}
+    HostSource(std::shared_ptr<HostPages> work, std::unique_ptr<cudf::io::datasource> file, const File& f, Part chunks, Part looks, size_t size)
+        : work_(std::move(work)), file_(std::move(file)), f_(f), chunks_(chunks), looks_(looks), size_(size) {}
+
+    ~HostSource() override { work_->passing.wait(); }  // (when libcudf stopped after asking, a read of file_ may be under way)
+    HostSource(const HostSource&) = delete;
+    HostSource& operator=(const HostSource&) = delete;
 
     size_t size() const override { return size_; }
     std::unique_ptr<buffer> host_read(size_t offset, size_t size) override { return file_->host_read(offset, size); }
@@ -626,18 +719,25 @@ public:
     bool is_device_read_preferred(size_t) const override { return true; }
     // Only noted here; the work of all ranges is done when the first future is waited for.
     std::future<size_t> device_read_async(size_t offset, size_t size, uint8_t* dst, datasource_stream stream) override {
-        if (offset + size <= file_->size()) {
-            // (small ranges are cheaper together than one by one)
-            if (file_->is_device_read_preferred(size)) work_->own.push_back(file_->device_read_async(offset, size, dst, stream));
-            else work_->jobs.push_back({nullptr, file_.get(), offset, size, dst, raw_stream(stream)});
+        if (offset <= f_.size && size <= f_.size - offset) {
+            const auto end_of = [](const Chunk& c) { return c.at + c.len - 1; };
+            const size_t from = first_from(work_->looks, looks_.from, looks_.to, offset, end_of);
+            const size_t to = first_from(work_->looks, from, looks_.to, offset + size, [](const Chunk& c) { return c.at; });
+            for (size_t i = from; i < to; ++i) {
+                const Chunk& c = work_->looks[i];
+                if (c.at < offset || c.len > offset + size - c.at) work_->odd = true;  // (a look needs all of it)
+            }
+            if (from == to && file_->is_device_read_preferred(size)) work_->own.push_back(file_->device_read_async(offset, size, dst, stream));
+            else work_->ask({&f_, offset, size, dst, raw_stream(stream), from, to - from});
         } else {
             size_t found = 0;
-            for (size_t i = first_; i < first_ + count_; ++i) {
+            work_->note(raw_stream(stream));
+            for (size_t i = first_from(work_->chunks, chunks_.from, chunks_.to, offset, [](const Chunk& c) { return c.vat; });
+                 i < chunks_.to && found < size; ++i) {
                 const Chunk& c = work_->chunks[i];
-                if (c.vat >= offset && c.vat + c.vlen <= offset + size) {
-                    found += c.vlen;
-                    work_->jobs.push_back({&c, nullptr, 0, 0, dst + (c.vat - offset), raw_stream(stream)});
-                }
+                if (c.vat != offset + found || c.vlen > size - found) break;
+                work_->jobs.push_back({&c, dst + found, raw_stream(stream)});
+                found += c.vlen;
             }
             if (found != size) work_->odd = true;
         }
@@ -658,13 +758,15 @@ public:
 private:
     std::shared_ptr<HostPages> work_;
     std::unique_ptr<cudf::io::datasource> file_;
-    size_t first_, count_, size_;
+    const File& f_;
+    Part chunks_, looks_;
+    size_t size_;
 };
 
 // ---------------------------------------------------------------- which chunks the host takes
 
 struct Candidate {
-    size_t file;
+    HostChunkId id;
     cudf::io::parquet::ColumnChunk* chunk;
     double page_ms = 0, bytes_ms = 0, host_ms = 0;
 };
@@ -703,10 +805,28 @@ const Gpu& gpu() {
     return g;
 }
 
-bool has_dictionary(const ColumnChunkMetaData& m) {
-    return m.dictionary_page_offset > 0 && m.dictionary_page_offset < m.data_page_offset;
+// Where a chunk begins, by libcudf's rule: a dictionary offset of 0 is none.
+int64_t chunk_at(const ColumnChunkMetaData& m) {
+    return m.dictionary_page_offset == 0 ? m.data_page_offset : std::min(m.data_page_offset, m.dictionary_page_offset);
 }
-int64_t chunk_at(const ColumnChunkMetaData& m) { return has_dictionary(m) ? m.dictionary_page_offset : m.data_page_offset; }
+
+// Does a chunk lie in its file?
+bool placed(const ColumnChunkMetaData& m, size_t file_size) {
+    const int64_t at = chunk_at(m), size = int64_t(file_size), len = m.total_compressed_size;
+    return at >= 4 && at <= size && len > 0 && len <= size - at;
+}
+
+// Can a chunk's footer entry be right? The host route replaces the offsets, the size and the codec of the
+// chunks it takes, and what is wrong with them has to reach libcudf, whose error it is (or who does without
+// the field). `rows`: of its row group; a row has at least one value.
+bool sensible(const cudf::io::parquet::ColumnChunk& cc, int64_t rows, size_t file_size) {
+    const auto& m = cc.meta_data;
+    if (!cc.file_path.empty() || !placed(m, file_size)) return false;
+    const int64_t at = chunk_at(m), len = m.total_compressed_size;
+    if (m.data_page_offset - at >= len || (m.dictionary_page_offset != 0 && m.dictionary_page_offset != at)) return false;
+    if (rows < 0 || m.num_values < rows || m.num_values > std::numeric_limits<int32_t>::max()) return false;
+    return m.total_uncompressed_size > 0 && m.total_uncompressed_size / int64_t(most_per_byte(m.codec)) <= len;
+}
 
 // A chunk's number of data pages, if its footer says it, or 0.
 double data_pages(const ColumnChunkMetaData& m) {
@@ -724,16 +844,13 @@ double data_pages(const ColumnChunkMetaData& m) {
 // writer that leaves the count out (DuckDB) the header of the first data page is read; a chunk under 64 KB
 // isn't worth that.
 struct Shape { double largest, pages; };
-template <class Open>
-Shape shape_of(const ColumnChunkMetaData& m, Open&& open) {
+Shape shape_of(const ColumnChunkMetaData& m, const File& f, Reader& reader) {
     const double unc = double(m.total_uncompressed_size);
-    const double dict = has_dictionary(m) ? std::min(unc, double(m.data_page_offset - m.dictionary_page_offset) * unc / double(m.total_compressed_size)) : 0;
+    const double dict = m.dictionary_page_offset != 0 ? std::min(unc, double(m.data_page_offset - m.dictionary_page_offset) * unc / double(m.total_compressed_size)) : 0;
     const double pages = data_pages(m);
     if (pages > 0) return {std::max(dict, (unc - dict) / pages), pages};
     if (unc <= 64 << 10) return {unc, 1};
-    const File& f = open();
-    Window w(f, std::min(f.size, size_t(chunk_at(m) + m.total_compressed_size)));
-    if (size_t(m.data_page_offset) >= w.end) throw PageError{"a column chunk outside its file"};
+    Window w(reader, f, size_t(chunk_at(m) + m.total_compressed_size));
     Page pg;
     header_at(w, size_t(m.data_page_offset), pg);
     return {std::max(dict, double(pg.unc)), std::max(1.0, (unc - dict) / std::max(1.0, double(pg.unc)))};
@@ -750,18 +867,17 @@ double host_cost(const ColumnChunkMetaData& m, double pages) {
 // pages go to the host, many small ones stay on the GPU, and a file whose chunks are all cheap to
 // decompress skips the GPU's decompression altogether: the chunks are sorted by their largest page, and
 // the host takes as many from the top as make the two parts together cheapest.
-template <class Open>
-size_t pick_faster(std::vector<Candidate>& c, int threads, Open&& open) {
+size_t pick_faster(std::vector<Candidate>& c, const std::vector<File>& files, int threads) {
     double gpu_bytes = 0, fixed = 0;
+    Reader reader;
     for (auto& k : c) {
         const auto& m = k.chunk->meta_data;
         const Cost t = cost_of(m.codec);
-        const Shape p = shape_of(m, [&]() -> const File& { return open(k.file); });
+        const Shape p = shape_of(m, files[k.id.file], reader);
         const double part = m.codec == Compression::GZIP ? std::min(1.0, double(m.total_compressed_size) / double(m.total_uncompressed_size)) : 1;
         k.page_ms = gpu().clock * t.page * part * p.largest / 1e6;
         k.bytes_ms = gpu().all * t.bytes * double(m.total_uncompressed_size) / 1e6;
         k.host_ms = kHostChunkMs + 4.0 / std::min(threads, 4) * host_cost(m, p.pages);
-        if (m.codec != Compression::SNAPPY) k.bytes_ms += kLookMs / std::min(threads, 4) * p.pages;
         gpu_bytes += k.bytes_ms;
         fixed = std::max(fixed, t.fixed);
     }
@@ -777,44 +893,6 @@ size_t pick_faster(std::vector<Candidate>& c, int threads, Open&& open) {
     return best < 0.85 * none ? take : 0;  // (a near tie stays on the GPU)
 }
 
-// Can a row of `rg` meet every condition, going by the footer's statistics? The rules of libcudf's own
-// filter; a wrong guess is caught by the caller, who compares the number of row groups.
-bool may_match(const cudf::io::parquet::RowGroup& rg, const std::vector<HostBound>& filter) {
-    const auto bound = [](const auto& cur, const auto& old, cudf::io::parquet::Type type, int64_t& v) {
-        const auto& b = cur ? cur : old;
-        if (!b) return false;
-        int32_t i;
-        if (type == cudf::io::parquet::Type::INT32 && b->size() == sizeof(i)) {
-            std::memcpy(&i, b->data(), sizeof(i));
-            v = i;
-            return true;
-        }
-        if (type != cudf::io::parquet::Type::INT64 || b->size() != sizeof(v)) return false;
-        std::memcpy(&v, b->data(), sizeof(v));
-        return true;
-    };
-    for (const auto& f : filter) {
-        for (const auto& cc : rg.columns) {
-            const auto& m = cc.meta_data;
-            if (m.path_in_schema.size() != 1 || m.path_in_schema[0] != f.column) continue;
-            const auto& s = m.statistics;
-            int64_t lo, hi;
-            if (!bound(s.min_value, s.min, m.type, lo) || !bound(s.max_value, s.max, m.type, hi)) break;
-            const int64_t v = f.value;
-            const bool can = f.op == "EQUAL"           ? lo <= v && v <= hi
-                             : f.op == "NOT_EQUAL"     ? lo != v || hi != v
-                             : f.op == "LESS"          ? lo < v
-                             : f.op == "LESS_EQUAL"    ? lo <= v
-                             : f.op == "GREATER"       ? hi > v
-                             : f.op == "GREATER_EQUAL" ? hi >= v
-                                                       : true;
-            if (!can) return false;
-            break;
-        }
-    }
-    return true;
-}
-
 }  // namespace
 
 HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<cudf::io::datasource>>& sources,
@@ -822,112 +900,112 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     HostPlan plan;
     const int cores = std::max(1, int(std::thread::hardware_concurrency()));
     const int threads = std::clamp(req.threads, 1, std::min(kMaxThreads, cores));
+    auto work = std::make_shared<HostPages>();
+    work->files.reserve(sources.size());
+    for (size_t i = 0; i < sources.size(); ++i) work->files.push_back({req.paths[i], req.ids[i], sources[i].get(), sources[i]->size()});
 
-    // the chunks that are read and have a codec the host knows
+    // the chunks of the columns that are read and have a codec the host knows, in file and column order
     const std::unordered_set<std::string> wanted(req.columns.begin(), req.columns.end());
-    std::vector<Candidate> rest, taken;
-    int64_t rows = req.num_rows < 0 || !req.filter.empty() ? std::numeric_limits<int64_t>::max() : req.num_rows;
+    const std::set<HostChunkId> several(req.several.begin(), req.several.end());
+    std::vector<Candidate> taken, rest;
+    bool alone = req.use == HostUse::Alone;
     for (size_t i = 0; i < metas.size(); ++i) {
-        for (auto& rg : metas[i].row_groups) {
-            if (rows <= 0) break;
-            if (!may_match(rg, req.filter)) continue;
-            rows -= std::max<int64_t>(rg.num_rows, 0);
-            ++plan.row_groups;
-            for (auto& cc : rg.columns) {
+        for (size_t g = 0; g < metas[i].row_groups.size(); ++g) {
+            auto& rg = metas[i].row_groups[g];
+            for (size_t k = 0; k < rg.columns.size(); ++k) {
+                auto& cc = rg.columns[k];
                 const auto& m = cc.meta_data;
-                if (!can_decode(m.codec) || m.path_in_schema.empty() || (!wanted.empty() && !wanted.count(m.path_in_schema[0]))) continue;
-                // (what makes no sense is libcudf's to refuse)
-                const int64_t at = chunk_at(m), size = int64_t(sources[i]->size());
-                if (!cc.file_path.empty() || m.num_values <= 0 || m.total_uncompressed_size <= 0 || m.total_uncompressed_size > (int64_t(1) << 40) ||
-                    at < 4 || at > size || m.total_compressed_size <= 0 || m.total_compressed_size > size - at) continue;
-                rest.push_back({i, &cc});
+                if (rg.num_rows == 0 && m.num_values == 0) continue;
+                if (m.path_in_schema.empty() || (!wanted.empty() && !wanted.count(m.path_in_schema[0]))) continue;
+                if (!sensible(cc, rg.num_rows, work->files[i].size)) alone = true;
+                if (!can_decode(m.codec) || !placed(m, work->files[i].size)) continue;
+                const Candidate c{{i, g, k}, &cc};
+                (several.count(c.id) ? taken : rest).push_back(c);
             }
         }
     }
-    if (rest.empty()) return plan;
-
-    std::vector<std::shared_ptr<const File>> files(metas.size());
-    const auto open = [&](size_t i) -> const File& {
-        if (!files[i]) {
-            try {
-                files[i] = std::make_shared<const File>(req.paths[i], req.ids[i]);
-            } catch (const PageError& e) {
-                throw HostPagesError{req.paths[i], e.why, false};
-            }
-        }
-        return *files[i];
-    };
-    const auto chunk_of = [](const Candidate& k) {
+    const auto chunk_of = [&](const Candidate& k) {
         const auto& m = k.chunk->meta_data;
-        return Chunk{nullptr, size_t(chunk_at(m)), size_t(m.total_compressed_size), m.num_values, m.codec};
+        return Chunk{k.id, &work->files[k.id.file], size_t(chunk_at(m)), size_t(m.total_compressed_size), m.num_values, m.codec, several.count(k.id) > 0};
     };
+    // what libcudf has to decompress in full or not at all, in the files' order (which is the footers', as a rule)
+    const auto looks_of = [&](const std::vector<Candidate>& from) {
+        std::vector<Chunk> looks;
+        looks.reserve(from.size());
+        for (const Candidate& k : from) {
+            if (k.chunk->meta_data.codec != Compression::SNAPPY) looks.push_back(chunk_of(k));
+        }
+        const auto before = [](const Chunk& a, const Chunk& b) { return a.id.file != b.id.file ? a.id.file < b.id.file : a.at < b.at; };
+        if (!std::is_sorted(looks.begin(), looks.end(), before)) std::sort(looks.begin(), looks.end(), before);
+        return looks;
+    };
+    if (!alone) {
+        work->looks = looks_of(rest);  // (two chunks in the same bytes make no sense either)
+        alone = std::adjacent_find(work->looks.begin(), work->looks.end(), [](const Chunk& a, const Chunk& b) {
+            return a.id.file == b.id.file && b.at < a.at + a.len; }) != work->looks.end();
+    }
+    if (alone) {
+        rest.insert(rest.end(), taken.begin(), taken.end());
+        const std::vector<Chunk> looks = looks_of(rest);
+        each_index(threads, looks.size(), [&](size_t k) {
+            Reader reader;
+            const char* why = "it has several gzip members or zstd frames, and this file is read by libcudf alone";
+            try {
+                if (!look_at(looks[k], reader)) return;
+            } catch (const PageError& e) {
+                why = e.why;
+            }
+            throw HostPagesError{looks[k].file->path, why, true};
+        });
+        return plan;
+    }
+    if (rest.empty() && taken.empty()) return plan;
 
     size_t take = 0;
     if (req.use == HostUse::All) {
         take = rest.size();
-    } else if (req.use == HostUse::Rule && req.num_rows < 0) {
+    } else if (req.use == HostUse::Rule) {
         try {
-            take = pick_faster(rest, threads, open);
+            take = pick_faster(rest, work->files, threads);
         } catch (const PageError& e) {
             throw HostPagesError{"", e.why, false};
         }
     }
-    taken.assign(rest.begin(), rest.begin() + std::ptrdiff_t(take));
-    rest.erase(rest.begin(), rest.begin() + std::ptrdiff_t(take));
-
-    // the others, if libcudf can't be trusted with them
-    auto work = std::make_shared<HostPages>();
-    std::unordered_set<const cudf::io::parquet::ColumnChunk*> needed;
-    rest.erase(std::remove_if(rest.begin(), rest.end(), [](const Candidate& k) { return k.chunk->meta_data.codec == Compression::SNAPPY; }), rest.end());
-    std::stable_sort(rest.begin(), rest.end(), [](const Candidate& a, const Candidate& b) { return a.file < b.file; });
-    for (const Candidate& k : rest) {
-        const auto& m = k.chunk->meta_data;
-        work->looks.push_back({req.paths[k.file], req.ids[k.file], k.file, chunk_of(k), std::max(1.0, data_pages(m))});
-    }
-    work->look_threads = req.threads > 0 ? threads : 1;
-    if (req.look_first) {
-        const std::vector<char> hit = look_at(std::exchange(work->looks, {}), work->look_threads);
-        for (size_t k = 0; k < rest.size(); ++k) {
-            if (!hit[k]) continue;
-            taken.push_back(rest[k]);
-            needed.insert(rest[k].chunk);
-        }
+    if (take > 0) {
+        taken.insert(taken.end(), rest.begin(), rest.begin() + std::ptrdiff_t(take));
+        rest.erase(rest.begin(), rest.begin() + std::ptrdiff_t(take));
+        work->looks = looks_of(rest);
     }
     if (taken.empty() && work->looks.empty()) return plan;
-    plan.needed = !needed.empty();
+    plan.taken = !taken.empty();
 
     // their places past the end of each file, in file and column order, so that the chunks of a row group
     // are one range
-    std::sort(taken.begin(), taken.end(), [](const Candidate& a, const Candidate& b) { return a.file != b.file ? a.file < b.file : a.chunk < b.chunk; });
-    std::vector<size_t> end(files.size()), first(files.size()), count(files.size());
-    for (size_t i = 0; i < files.size(); ++i) end[i] = (sources[i]->size() + 63) & ~size_t(63);
+    std::sort(taken.begin(), taken.end(), [](const Candidate& a, const Candidate& b) { return a.id < b.id; });
+    std::vector<size_t> end(sources.size());
+    for (size_t i = 0; i < end.size(); ++i) end[i] = (work->files[i].size + 63) & ~size_t(63);
     double cost = 0;
+    Reader reader;
     for (const Candidate& k : taken) {
         auto& m = k.chunk->meta_data;
         Chunk c = chunk_of(k);
-        open(k.file);
-        c.file = files[k.file];
-        c.needed = needed.count(k.chunk) > 0;
         // The new headers can be a few bytes longer than the old ones. (The exact size of a chunk that has to
         // come this way, as nothing else can read it when the footer is a little off.)
         c.vlen = size_t(m.total_uncompressed_size) + 4096 + size_t(m.total_uncompressed_size) / 256;
         if (c.needed) {
             try {
-                c.vlen = pages_of(c).second;
+                c.vlen = pages_of(c, reader).second;
             } catch (const PageError& e) {
                 throw HostPagesError{c.file->path, e.why, true};
             }
         }
         c.vlen = (c.vlen + 7) & ~size_t(7);
-        c.vat = end[k.file];
-        end[k.file] += c.vlen;
-        if (count[k.file]++ == 0) first[k.file] = work->chunks.size();
+        c.vat = end[k.id.file];
+        end[k.id.file] += c.vlen;
         cost += 0.3 * double(m.total_compressed_size) / 1e6 + 4 * host_cost(m, 1);
 
-        // (the reader goes from the lower of the two offsets on, and finds the pages by their headers)
-        const bool dict = has_dictionary(m);
-        m.data_page_offset = int64_t(c.vat) + (dict ? m.data_page_offset - m.dictionary_page_offset : 0);
-        m.dictionary_page_offset = dict ? int64_t(c.vat) : 0;
+        m.data_page_offset = int64_t(c.vat) + (m.data_page_offset - int64_t(c.at));
+        if (m.dictionary_page_offset != 0) m.dictionary_page_offset = int64_t(c.vat);
         m.total_compressed_size = int64_t(c.vlen);
         m.codec = Compression::UNCOMPRESSED;
         work->chunks.push_back(std::move(c));
@@ -947,17 +1025,35 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
             }
         }
     }
-    for (size_t i = 0; i < files.size(); ++i) {
-        sources[i] = std::make_unique<HostSource>(work, std::move(sources[i]), first[i], count[i], end[i]);
+    const auto part_of = [](const std::vector<Chunk>& v, size_t file) {
+        const auto from = std::partition_point(v.begin(), v.end(), [&](const Chunk& c) { return c.id.file < file; });
+        const auto to = std::partition_point(from, v.end(), [&](const Chunk& c) { return c.id.file == file; });
+        return Part{size_t(from - v.begin()), size_t(to - v.begin())};
+    };
+    for (size_t i = 0; i < sources.size(); ++i) {
+        sources[i] = std::make_unique<HostSource>(work, std::move(sources[i]), work->files[i], part_of(work->chunks, i), part_of(work->looks, i), end[i]);
     }
     plan.work = std::move(work);
     return plan;
 }
 
-void parquet_host_finish(const HostPlan& plan) {
-    if (plan.work) plan.work->look();
+int parquet_host_chunks(const HostPlan& plan) { return plan.work ? plan.work->done : 0; }
+
+HostSimulate parquet_host_simulate(HostSimulate what) {
+    parquet_host_release();
+    return std::exchange(simulated, what);
 }
 
-int parquet_host_chunks(const HostPlan& plan) { return plan.work ? plan.work->done : 0; }
+size_t parquet_host_pinned() {
+    size_t n = 0;
+    for (const Slot& s : slots()) n += s.p && s.pinned ? kSlotBytes : 0;
+    return n;
+}
+
+size_t parquet_host_release() {
+    size_t n = 0;
+    for (Slot& s : slots()) n += s.release();
+    return n;
+}
 
 }  // namespace cuplyr

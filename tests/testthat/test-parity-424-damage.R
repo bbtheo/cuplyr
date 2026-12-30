@@ -1,9 +1,9 @@
 # #424: pages of several gzip members with bytes changed at random. The host decompresses
-# such pages whatever the options say, from bytes it can't trust. A damaged file gives an
-# error of cuplyr's or a table of the right size (a changed value has no checksum here that
-# would tell), in the same way with and without threads, and the session goes on.
+# such pages whatever the options say, from bytes it can't trust. Every member has a checksum,
+# so a damaged file gives an error of cuplyr's or the right values, in the same way with and
+# without threads, and the session goes on.
 
-test_that("damaged gzip members are an error or rows, the same with every number of threads", {
+test_that("damaged gzip members are an error or the right values, the same with every number of threads", {
   skip_if_no_gpu()
   # one page of 100 members, one INT64 column, 1 to 513
   src <- normalizePath(pq_fixture("gzip_members_long.parquet"))
@@ -27,7 +27,7 @@ test_that("damaged gzip members are an error or rows, the same with every number
       refused <- refused + 1L
       expect_identical(got, "cuplyr_error_parquet_invalid", info = i)
     } else {
-      expect_length(got, 513L)
+      expect_identical(got, as.numeric(1:513), info = i)
     }
   }
   expect_gt(refused, 30L)

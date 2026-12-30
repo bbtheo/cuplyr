@@ -94,6 +94,14 @@ gpu_parquet_counts <- function(reset) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_counts`, reset)
 }
 
+gpu_parquet_host_pinned <- function(release) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_host_pinned`, release)
+}
+
+gpu_parquet_host_simulate <- function(what) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_host_simulate`, what)
+}
+
 gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages)
 }

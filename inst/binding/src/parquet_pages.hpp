@@ -4,6 +4,7 @@
 #ifndef CUPLYR_PARQUET_PAGES_HPP
 #define CUPLYR_PARQUET_PAGES_HPP
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +104,8 @@ inline void put_varint(std::vector<uint8_t>& o, uint64_t v) {
     o.push_back(uint8_t(v));
 }
 
+constexpr size_t kLongestHeader = size_t(1) << 24;  // (statistics can be long)
+
 // Parses the header at `p` and builds the one of the uncompressed page: the same page type and
 // sub-struct (values, encodings, statistics), both sizes the uncompressed one, no checksum.
 // Returns the header's length.
@@ -177,34 +180,45 @@ inline bool gzip_second(const uint8_t* front, size_t n) {
     return false;
 }
 
-// The CRC-32 of a gzip trailer.
+// The CRC-32 of a gzip trailer, eight bytes at a time.
 inline uint32_t gzip_crc(const uint8_t* p, size_t n) {
     static constexpr auto table = [] {
-        std::array<uint32_t, 256> t{};
+        std::array<std::array<uint32_t, 256>, 8> t{};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
+            t[0][i] = c;
+        }
+        for (uint32_t i = 0; i < 256; ++i) {
+            for (size_t k = 1; k < 8; ++k) t[k][i] = t[0][t[k - 1][i] & 0xFF] ^ (t[k - 1][i] >> 8);
         }
         return t;
     }();
     uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    for (; n >= 8; p += 8, n -= 8) {
+        const uint32_t a = c ^ load32(p), b = load32(p + 4);
+        c = table[7][a & 0xFF] ^ table[6][(a >> 8) & 0xFF] ^ table[5][(a >> 16) & 0xFF] ^ table[4][a >> 24] ^
+            table[3][b & 0xFF] ^ table[2][(b >> 8) & 0xFF] ^ table[1][(b >> 16) & 0xFF] ^ table[0][b >> 24];
+    }
+    for (; n > 0; ++p, --n) c = table[0][(c ^ *p) & 0xFF] ^ (c >> 8);
     return ~c;
 }
 
 // Decompresses gzip members, one after the other, until `out` (`want` bytes) is full; what comes after
 // is ignored, as gzip does. inflate(in, n, out, room) decompresses the one member at the start of `in`
-// and returns its size, but not where it ends. It ends with its trailer, whose CRC-32 and size are
-// known by then, and the next member's magic number follows. The member is then decompressed again
-// from its own bytes: that shows the end is right, and bounds the time by the size of the page
-// whatever its bytes are.
+// and returns its size, but not where it ends, and checks no CRC. A member ends with its trailer, whose
+// CRC-32 and size are known by then, and the next member's magic number follows. The member is then
+// decompressed again from its own bytes: that shows the end is right, and bounds the time by the size of
+// the page whatever its bytes are. The last member's trailer has to be there too. A page of one member
+// alone isn't checked, as libcudf doesn't check it either.
 template <class Inflate>
 void gunzip_members(const uint8_t* in, size_t n, uint8_t* out, size_t want, Inflate&& inflate) {
+    const bool one = n >= kGzipLeast && gzip_last_is(in + n - 4, want) && !gzip_second(in, std::min(n, kGzipFront));
     while (want > 0) {
         const size_t got = inflate(in, n, out, want);
         if (got > want) throw PageError{"a gzip member larger than its page"};
-        if (got == want) return;
+        const bool last = got == want;
+        if (last && one) return;
         uint8_t end[11];
         const uint32_t crc = gzip_crc(out, got), size = uint32_t(got);
         for (int k = 0; k < 4; ++k) {
@@ -212,8 +226,9 @@ void gunzip_members(const uint8_t* in, size_t n, uint8_t* out, size_t want, Infl
             end[4 + k] = uint8_t(size >> (8 * k));
         }
         end[8] = 0x1f, end[9] = 0x8b, end[10] = 8;
-        const void* hit = n > kGzipLeast ? memmem(in + 10, n - 10, end, sizeof(end)) : nullptr;
-        if (hit == nullptr) throw PageError{"its gzip members hold less than its header says"};
+        const void* hit = n >= kGzipLeast ? memmem(in + 10, n - 10, end, last ? 8 : sizeof(end)) : nullptr;
+        if (hit == nullptr) throw PageError{last ? "a gzip member with the wrong checksum" : "its gzip members hold less than its header says"};
+        if (last) return;
         const size_t len = size_t(static_cast<const uint8_t*>(hit) - in) + 8;
         if (inflate(in, len, out, want) != got) throw PageError{"a damaged gzip member"};
         in += len, n -= len;
@@ -223,43 +238,156 @@ void gunzip_members(const uint8_t* in, size_t n, uint8_t* out, size_t want, Infl
 
 // ---------------------------------------------------------------- pages of several zstd frames
 
-// Does zstd data hold more than its first frame, or is that frame of another size than `want`? It lies
-// at [at, at + n), whose bytes get(offset, count) returns (nullptr: not there). The first frame's header
-// usually has its uncompressed size; without it the frame's
-// blocks are followed to its end. Data that is no zstd frame is libcudf's to refuse.
-template <class Get>
-bool zstd_several(size_t at, size_t n, size_t want, Get&& get) {
-    if (n < 5) return false;
-    const uint8_t* p = get(at, 5);
-    if (!p) return false;
+// What the start of a zstd page says of it. Follow: its first frame doesn't give a size, so its blocks
+// have to be followed to its end; they begin at `blocks`. Data that is no zstd frame is libcudf's to
+// refuse, and counts as One.
+enum class ZstdPage { One, Several, Follow };
+constexpr size_t kZstdFront = 18;  // the longest frame header
+inline ZstdPage zstd_front(const uint8_t* p, size_t n, size_t want, size_t& blocks, bool& checksum) {
+    if (n < 5) return ZstdPage::One;
     const uint32_t magic = load32(p);
-    if ((magic & 0xFFFFFFF0u) == 0x184D2A50u) return true;  // a skippable frame comes first
-    if (magic != 0xFD2FB528u) return false;
+    if ((magic & 0xFFFFFFF0u) == 0x184D2A50u) return ZstdPage::Several;  // a skippable frame comes first
+    if (magic != 0xFD2FB528u) return ZstdPage::One;
     const uint8_t flags = p[4];
-    const bool single = flags & 0x20, checksum = flags & 4;
+    const bool single = flags & 0x20;
     const size_t dict[] = {0, 1, 2, 4};
     const size_t size_at = 5 + (single ? 0 : 1) + dict[flags & 3];
     const size_t size_len = (flags >> 6) == 0 ? (single ? 1 : 0) : size_t(1) << (flags >> 6);
-    size_t pos = size_at + size_len;
-    if (pos > n) return false;
-    if (size_len > 0) {
-        p = get(at + size_at, size_len);
-        if (!p) return false;
-        uint64_t size = 0;
-        for (size_t k = 0; k < size_len; ++k) size |= uint64_t(p[k]) << (8 * k);
-        return size + (size_len == 2 ? 256 : 0) != want;
+    if (size_at + size_len > n) return ZstdPage::One;
+    if (size_len == 0) {
+        blocks = size_at;
+        checksum = flags & 4;
+        return ZstdPage::Follow;
     }
-    for (bool last = false; !last;) {
-        if (n - pos < 3 || !(p = get(at + pos, 3))) return false;
-        const uint32_t b = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16;
-        last = b & 1;
-        const size_t bytes = ((b >> 1) & 3) == 1 ? 1 : b >> 3;  // (1: one byte, repeated)
-        pos += 3;
-        if (bytes > n - pos) return false;
-        pos += bytes;
-    }
-    return pos + (checksum ? 4 : 0) != n;
+    uint64_t size = 0;
+    for (size_t k = 0; k < size_len; ++k) size |= uint64_t(p[size_at + k]) << (8 * k);
+    return size + (size_len == 2 ? 256 : 0) != want ? ZstdPage::Several : ZstdPage::One;
 }
+
+// ---------------------------------------------------------------- the look at a chunk's pages
+
+// Would libcudf decompress only a part of some page of a gzip or zstd column chunk? Goes from page to page
+// as the chunk's bytes come by, piece by piece and in order, and reads a few bytes of each page: its header,
+// and for gzip its front and its end. Goes on to the chunk's end, whatever number of values the footer says.
+// A chunk whose pages can't be followed is left to libcudf.
+class PageLook {
+public:
+    enum State { More, Fine, Several };
+
+    PageLook(size_t at, size_t len, bool gzip) : at_(at), end_(at + len), gzip_(gzip) {}
+
+    // The file's bytes [from, from + n), at `p`. Bytes before next() may be left out.
+    State feed(const uint8_t* p, size_t from, size_t n) {
+        if (state_ != More) return state_;
+        if (from > next()) return state_ = Fine;  // (a gap: not the caller's way to use this)
+        p_ = p, from_ = from, to_ = from + n;
+        try {
+            while (step()) {}
+        } catch (const PageError&) {
+            state_ = Fine;
+        }
+        if (state_ == More && at_ < to_) {  // (cut off in the middle of something)
+            if (at_ >= from_) held_.assign(p_ + (at_ - from_), p_ + n), held_at_ = at_;
+            else hold(to_);
+        } else {
+            held_.clear();
+        }
+        return state_;
+    }
+    // Where the bytes it needs next begin.
+    size_t next() const { return held_.empty() ? at_ : held_at_ + held_.size(); }
+
+private:
+    enum Step { Header, Front, End, Frame, Block };
+    State state_ = More;
+    Step step_ = Header;
+    size_t at_, end_;      // where the next bytes to look at begin; the end of the chunk
+    bool gzip_, checksum_ = false;
+    Page pg_;
+    size_t body_ = 0, n_ = 0, want_ = 0, after_ = 0;  // the page's compressed bytes, their number, their size, the next page
+    const uint8_t* p_ = nullptr;                      // the piece: the bytes [from_, to_)
+    size_t from_ = 0, to_ = 0;
+    std::vector<uint8_t> held_;                       // what an earlier piece had from held_at_ on
+    size_t held_at_ = 0;
+
+    // Adds the piece's bytes up to `to` to the ones held.
+    void hold(size_t to) {
+        const size_t have = held_at_ + held_.size();
+        if (to > have) held_.insert(held_.end(), p_ + (have - from_), p_ + (to - from_));
+    }
+    // The `n` bytes at at_, or nullptr when they aren't all there yet.
+    const uint8_t* get(size_t n) {
+        if (at_ + n > to_) return nullptr;
+        if (at_ >= from_) return p_ + (at_ - from_);
+        hold(at_ + n);
+        return held_.data() + (at_ - held_at_);
+    }
+    bool go(Step s, size_t at) {
+        step_ = s, at_ = at;
+        return true;
+    }
+    bool several() {
+        state_ = Several;
+        return false;
+    }
+    bool step() {
+        switch (step_) {
+        case Header: {
+            if (at_ >= end_) {
+                state_ = Fine;
+                return false;
+            }
+            if (at_ >= to_) return false;
+            const size_t most = std::min(end_, to_) - at_;
+            size_t head = 0;
+            for (size_t n = std::min(size_t(256), most); head == 0; n = std::min(n * 16, most)) {
+                try {
+                    head = parse_page_header(get(n), n, pg_);
+                } catch (const PageHeaderShort&) {
+                    if (n < most) continue;
+                    if (to_ < end_ && most < kLongestHeader) return false;
+                    throw PageError{"a page header runs past its column chunk"};
+                }
+            }
+            if (pg_.comp > end_ - at_ - head) throw PageError{"a page runs past its column chunk"};
+            body_ = at_ + head + pg_.raw, n_ = pg_.comp - pg_.raw, want_ = pg_.unc - pg_.raw, after_ = at_ + head + pg_.comp;
+            if (!pg_.packed || want_ == 0) return go(Header, after_);
+            return go(gzip_ ? Front : Frame, body_);
+        }
+        case Front: {
+            if (n_ < kGzipLeast) return several();
+            const size_t n = std::min(n_, kGzipFront);
+            const uint8_t* p = get(n);
+            if (!p) return false;
+            return gzip_second(p, n) ? several() : go(End, body_ + n_ - 4);
+        }
+        case End: {
+            const uint8_t* p = get(4);
+            if (!p) return false;
+            return gzip_last_is(p, want_) ? go(Header, after_) : several();
+        }
+        case Frame: {
+            const size_t n = std::min(n_, kZstdFront);
+            const uint8_t* p = get(n);
+            if (!p) return false;
+            size_t blocks = 0;
+            const ZstdPage what = zstd_front(p, n, want_, blocks, checksum_);
+            if (what == ZstdPage::Several) return several();
+            return what == ZstdPage::One ? go(Header, after_) : go(Block, body_ + blocks);
+        }
+        default: {  // (a block of the first zstd frame)
+            if (after_ - at_ < 3) return go(Header, after_);
+            const uint8_t* p = get(3);
+            if (!p) return false;
+            const uint32_t b = uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16;
+            const size_t bytes = ((b >> 1) & 3) == 1 ? 1 : b >> 3;  // (1: one byte, repeated)
+            if (bytes > after_ - at_ - 3) return go(Header, after_);
+            if ((b & 1) == 0) return go(Block, at_ + 3 + bytes);
+            return at_ + 3 + bytes + (checksum_ ? 4 : 0) != after_ ? several() : go(Header, after_);
+        }
+        }
+    }
+};
 
 }  // namespace cuplyr
 

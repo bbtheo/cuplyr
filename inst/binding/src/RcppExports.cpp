@@ -283,6 +283,28 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_parquet_host_pinned
+double gpu_parquet_host_pinned(bool release);
+RcppExport SEXP _cuplyr_gpu_parquet_host_pinned(SEXP releaseSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< bool >::type release(releaseSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_host_pinned(release));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_parquet_host_simulate
+std::string gpu_parquet_host_simulate(std::string what);
+RcppExport SEXP _cuplyr_gpu_parquet_host_simulate(SEXP whatSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type what(whatSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_host_simulate(what));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_parquet_read
 SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters, SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages);
 RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP stats_badSEXP, SEXP host_threadsSEXP, SEXP host_pagesSEXP) {
@@ -1429,6 +1451,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
     {"_cuplyr_gpu_parquet_open", (DL_FUNC) &_cuplyr_gpu_parquet_open, 1},
     {"_cuplyr_gpu_parquet_counts", (DL_FUNC) &_cuplyr_gpu_parquet_counts, 1},
+    {"_cuplyr_gpu_parquet_host_pinned", (DL_FUNC) &_cuplyr_gpu_parquet_host_pinned, 1},
+    {"_cuplyr_gpu_parquet_host_simulate", (DL_FUNC) &_cuplyr_gpu_parquet_host_simulate, 1},
     {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 11},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},
