@@ -32,6 +32,7 @@
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/error.hpp>
 
@@ -40,31 +41,26 @@
 
 namespace cuplyr {
 
-// When the leading key is ranked: its distinct values are at most this share of its rows that
-// are neither NA nor "". The first line whose row count the table reaches applies.
+// When the leading key is ranked. A row is filled when it is neither NA nor "".
 //
-//   rows from   at most a quarter NA or ""   at most half   more
-//     500,000                         50 %           25 %   never
-//     300,000                         15 %          7.5 %   never
-//      10,000                        7.5 %          7.5 %   never
+// 1. Its distinct values are at most this share of its filled rows (kRankLimits; the first
+//    line whose row count the table reaches applies):
 //
-// A rank sorts the distinct strings instead of every row's. On small tables that saves
-// little: libcudf's string sort jumps between 200,000 and 250,000 rows (about 2x for 25 byte
-// text, 1.6x for 8 byte), and 1e4 strings of 25 bytes already cost it two thirds of what 2e5
-// do. It also passes over NA and "" cheaply, while a rank costs the same on every row: at 1e5
-// rows a key 95 % "", the rest distinct 25 byte text, took 2.7x the string sort's time.
+//      rows from   at most a quarter NA or ""   at most half   more
+//        500,000                         50 %           25 %   never
+//        300,000                         15 %          7.5 %   never
+//         10,000                        7.5 %          7.5 %   never
 //
-// Measured on an RTX 5070 at 1e4 to 1e6 rows with 4, 8 and 25 byte text (some at 40 and 200)
-// without a frequent short value other than "": ranked text of 8 bytes or more was at most
-// 3 % slower, 4 byte codes with a quarter or more NA up to 19 % (at most 0.25 ms). A
-// placeholder ("-", "none") in most rows is a value like any other here. With the rest all or
-// mostly distinct such a key is ranked and took up to 2.6x (25 byte text beside "-": 1.6 ms,
-// ranked 4.1, at 1e5 rows; 1.8x at 1e6) or 1.5x (8 byte text).
+//    A rank sorts the distinct strings instead of every row's. On small tables that saves
+//    little: libcudf's string sort jumps between 200,000 and 250,000 rows (about 2x for 25 byte
+//    text), and 1e4 distinct strings already cost it two thirds of what 2e5 do. It also passes
+//    over NA and "" cheaply, while a rank costs the same on every row.
+// 2. It is not made of short codes with many NA (kShortText): below 300,000 rows a rank of
+//    those saves at most 0.4 ms, and near the first limit it took up to 0.25 ms longer.
 //
-// The length of the text sets no limit. The estimate reads every byte, about 5 us per MB, and
-// long text whose values are all distinct pays that for nothing: 1.1 to 1.4x the string sort's
-// time at 1,000 bytes, up to 2x at 10,000 (at most 2.4 ms more, 1e4 to 4e5 rows). Long text
-// that repeats gains the most (100 values of 1,000 bytes, 1e4 rows: 65 ms, ranked 0.9).
+// Measured on an RTX 5070 at 1e4 to 1e6 rows. The length of the text sets no limit: long text
+// that repeats gains the most (100 values of 1,000 bytes, 1e4 rows: 65 ms, ranked 1.0).
+// architecture.md lists what is still slower than the string sort alone.
 struct RankLimit {
     cudf::size_type rows;
     double few_blank;
@@ -76,6 +72,13 @@ constexpr RankLimit kRankLimits[] = {
     {0, 0.075, 0.075},  // (from the route's row threshold)
 };
 
+struct ShortText {
+    cudf::size_type rows;  // below these
+    double nulls;          // share of the rows, more than
+    double bytes;          // per value, fewer than
+};
+constexpr ShortText kShortText = {300000, 0.25, 5};
+
 // The most distinct values a ranked key may have, for `n` rows of which `blank` are NA or
 // ""; 0: not ranked, whatever repeats.
 inline double rank_max_distinct(cudf::size_type n, cudf::size_type blank) {
@@ -85,13 +88,24 @@ inline double rank_max_distinct(cudf::size_type n, cudf::size_type blank) {
     return (blank <= 0.25 * n ? limit->few_blank : limit->many_blank) * (n - blank);
 }
 
-// Whether ranking `key` (text with a value) pays, the cheap questions first: the count of NA,
-// the estimate, and only for a key that passes it the count of "".
+// The bytes of a text column: one offset read back (NA rows that kept their bytes count too:
+// time, not order).
+inline double text_bytes(const cudf::column_view& text) {
+    return static_cast<double>(cudf::strings_column_view(text).chars_size(cudf::get_default_stream()));
+}
+
+// Whether encoding `key` (text with a value) may pay, the cheap questions first: the count of
+// NA, the length of short text with many NA, the estimate, and only for a key that passes it
+// the count of "".
 inline bool rank_pays(const cudf::column_view& key) {
     const cudf::size_type n = key.size();
     const cudf::size_type nulls = key.null_count();
     double most = rank_max_distinct(n, nulls);
     if (most == 0.0) return false;
+    if (n < kShortText.rows && nulls > kShortText.nulls * n &&
+        text_bytes(key) < kShortText.bytes * (n - nulls)) {
+        return false;
+    }
     // (default arguments, so NA is left out: on libcudf 26.02 INCLUDE estimates far too high)
     const auto distinct = static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key})).estimate());
     if (distinct > most) return false;
@@ -119,9 +133,8 @@ enum class RankNulls { Keep, Last, LastDescending };
 // string (byte) order, NA rows as `nulls` says: a key that sorts and ties exactly as
 // `key` does. Callers pass the key that leads the sort only. nullptr when `key` is not
 // text, has fewer rows than the route's threshold, has no value, does not pay by
-// rank_pays() (0.04 to 0.12 ms for short text, up to 0.2 ms when it is mostly ""; a threshold
-// of 0 skips it), has codes that are not INT32, or the GPU has no room: sort the text itself
-// then.
+// rank_pays() (a threshold of 0 skips it), has codes that are not INT32, or the GPU has no
+// room: sort the text itself then.
 //
 // Only a lack of GPU memory is absorbed (rmm::out_of_memory: what the pool, the async
 // resource and gpu_oom_inject() throw). Everything the route made is owned by

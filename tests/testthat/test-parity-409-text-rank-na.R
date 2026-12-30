@@ -9,7 +9,8 @@
 # The last tests are about which keys are ranked (text_rank.hpp). The share of distinct
 # values allowed steps up with the row count and down with the rows that are NA or ""
 # (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
-# passes over such rows cheaply.
+# passes over such rows cheaply. Below 300,000 rows short codes with many NA are not ranked
+# either (kShortText).
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -185,4 +186,44 @@ test_that("the distinct limit counts the rows that are neither NA nor empty", {
   t409na_expect(510000L, na = 0, blank = 0.2, distinct = 0.4, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.2, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.32, hits = 0)
+})
+
+# `n` rows of `distinct` codes of `bytes` digits, a share `na` of them NA.
+t409na_codes <- function(n, na, bytes, distinct = 200L, seed = 4095) {
+  withr::local_seed(seed)
+  g <- sample(sprintf(paste0("%0", bytes, "d"), seq_len(distinct)), n, TRUE)
+  g[sample.int(n, round(n * na))] <- NA
+  tibble::tibble(i = seq_len(n), g = g)
+}
+
+test_that("codes under 5 bytes with over a quarter NA are ranked from 300,000 rows only", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # the length: 4 bytes and 5 (NA rows don't count)
+  t409na_expect_key(t409na_codes(20000L, 0.3, 4L), 0, "4 bytes")
+  t409na_expect_key(t409na_codes(20000L, 0.3, 5L), 1, "5 bytes")
+  # the NA share
+  t409na_expect_key(t409na_codes(20000L, 0.2, 4L), 1, "4 bytes, a fifth NA")
+  # the rows
+  t409na_expect_key(t409na_codes(290000L, 0.3, 4L), 0, "4 bytes, 290,000 rows")
+  t409na_expect_key(t409na_codes(310000L, 0.3, 4L), 1, "4 bytes, 310,000 rows")
+  # threshold 0 skips the limit
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  t409na_expect_key(t409na_codes(20000L, 0.3, 4L), 1, "4 bytes, threshold 0")
+})
+
+test_that("the limits read text with 64-bit offsets", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  withr::local_envvar(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1")
+  d <- t409na_share(20000L, na = 0.2, distinct = 0.02, blank = 0.25)
+  expect_identical(gpu_string_offsets_width(unclass(tbl_gpu(d, lazy = FALSE))$ptr, 1L), 64L)
+  # NA and "" together: under half of the rows, and over
+  t409na_expect_key(d, 1, "45 % NA or empty")
+  t409na_expect(20000L, na = 0.3, blank = 0.25, distinct = 0.02, hits = 0)
+  # the length of short codes
+  t409na_expect_key(t409na_codes(20000L, 0.3, 4L), 0, "4 bytes")
+  t409na_expect_key(t409na_codes(20000L, 0.3, 5L), 1, "5 bytes")
 })

@@ -1313,6 +1313,22 @@ test_that("perf: arrange_text_mostly_empty_eager", {
   }, calibration = "kernel")
 })
 
+# 4 byte codes, half NA: on 2e5 rows the string sort is as fast as a rank, so the key is
+# turned down by its length, before the estimate.
+test_that("perf: arrange_text_short_na_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- sprintf("%04d", sample.int(7000, 2e5, replace = TRUE))
+  g[sample.int(2e5, 1e5)] <- NA
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(2e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_short_na_eager", function() {
+    out <- dplyr::arrange(gpu_df, dplyr::desc(g), y)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

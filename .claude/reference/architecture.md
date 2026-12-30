@@ -796,8 +796,13 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   | 300,000 | 15 % | 7.5 % | never |
   | 10,000 | 7.5 % | 7.5 % | never |
 
-  The checks run cheapest first: the `NA` count, one `approx_distinct_count()`, and only for a
-  key that passes it the count of `""` (runs of equal offsets, `unique_count()`). The estimate
+  Below 300,000 rows a key more than a quarter `NA` whose values are under 5 bytes long on average
+  is not ranked either (`kShortText`): a rank of such codes changes the sort by a few tenths of a
+  millisecond at most, up or down.
+
+  The checks run cheapest first: the `NA` count, the length of short text with many `NA` (one
+  offset read back), one `approx_distinct_count()`, and only for a key that passes it the count of
+  `""` (runs of equal offsets, `unique_count()`). The estimate
   keeps the default arguments, which leave `NA` out: with `null_policy::INCLUDE` libcudf 26.02
   estimates far too high. The limits rise with the rows because the string sort jumps between
   200,000 and 250,000 rows (about 2x for 25-byte text, 1.6x for 8-byte), and fall with `NA` and
@@ -810,8 +815,10 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
     long text whose values are all distinct takes 1.1 to 1.4x as long at 1,000 bytes and up to 2x
     at 10,000 (at most 2.4 ms more, 1e4 to 4e5 rows). Long text that repeats gains the most:
     1e4 rows of 100 values of 1,000 bytes take 0.9 ms ranked instead of 65.
-  - Ranked text of 8 bytes or more without a frequent short value is at most 3 % slower,
-    4-byte codes with a quarter or more `NA` up to 19 % (at most 0.25 ms).
+  - Ranked text without a frequent short value is at most 3 % slower from 8 bytes on, or 6 % if it
+    has a long common start and half the rows are `NA` (98-byte URLs, 2e5 rows: 1.2 ms). Codes of
+    4 and 5 bytes near the limit take up to 11 % longer (at most 0.25 ms). Codes that `kShortText`
+    turns down pay 0.02 ms; with few distinct values a rank would save them up to 0.4 ms.
   - A placeholder such as `"-"` or `"none"` in most rows is a value like any other. If the
     rest is all or mostly distinct the key is still ranked: up to 2.6x for 25-byte text (1.6 ms,
     ranked 4.1, at 1e5 rows; 1.8x at 1e6), up to 1.5x for 8-byte text. If the rest repeats, the
