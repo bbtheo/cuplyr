@@ -17,9 +17,10 @@
 # From the row threshold on, a leading key keeps the string sort when more than half of
 # its rows are NA or "", or when too many of its other values are distinct (the share
 # allowed grows with the rows). The length of the text sets no limit (a maintainers'
-# decision: long text that repeats gains the most). A key that is mostly a placeholder such
-# as "-" keeps the string sort when its other values are distinct, and so do short codes
-# with many NA on tables of fewer than 300,000 rows (both maintainers' decisions).
+# decision: long text that repeats gains the most). A key keeps the string sort when its
+# distinct strings are clearly longer than its average row, which is what a placeholder such
+# as "-" in many rows does to it, and so do short codes with many NA on tables of fewer than
+# 300,000 rows (both maintainers' decisions).
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -317,18 +318,20 @@ test_that("text that is mostly empty strings is not ranked", {
   expect_equal(p16_both(mixed, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
 })
 
-test_that("a short placeholder in most rows does not get distinct text ranked", {
+test_that("text with a placeholder in many rows is not ranked, text of similar lengths is", {
   skip_if_no_gpu()
   t409_defaults()
-  # `share` of the rows hold `word`; of the others a share `distinct` is distinct text, a
-  # number after `start`
-  placeholder <- function(word, share, distinct, start = "customer-account-") {
+  n <- 20000L
+  # A share `long` of the rows holds longer text, of which a share `distinct` is distinct (a
+  # number after `start`), a share `na` is NA, and the other rows hold `words` in turn.
+  placeholder <- function(words, long, distinct, start = "customer-account-", na = 0) {
     withr::local_seed(4097)
-    n <- 20000L
-    filled <- sample.int(n, round(n * (1 - share)))
-    pool <- sprintf("%s%08d", start, sample.int(1e8, round(length(filled) * distinct)))
-    g <- rep(word, n)
-    g[filled] <- sample(c(pool, sample(pool, length(filled) - length(pool), TRUE)))
+    rows <- sample.int(n)
+    k <- round(n * long)
+    pool <- sprintf("%s%08d", start, sample.int(1e8, round(k * distinct)))
+    g <- rep(words, length.out = n)
+    g[rows[seq_len(k)]] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+    if (na > 0) g[rows[k + seq_len(round(n * na))]] <- NA
     tibble::tibble(i = seq_len(n), g = g)
   }
   number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
@@ -339,19 +342,28 @@ test_that("a short placeholder in most rows does not get distinct text ranked", 
     expect_equal(p16_both(d, number, "text_rank"), want, info = what)
   }
   url <- "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item="
-  for (word in c("-", "none")) {
-    # few of all values are distinct only because the placeholder repeats
-    expect_hits(placeholder(word, 0.95, 1), 0, word)
-    expect_hits(placeholder(word, 0.95, 1, url), 0, paste(word, "url"))
-    # when the other values repeat as well, a rank pays
-    expect_hits(placeholder(word, 0.6, 0.02), 1, paste(word, "repeats"))
-  }
-  # short codes, alone and with a few longer values that repeat
+  google <- "https://www.google.com/"
+  expect_hits(placeholder("-", 0.05, 1), 0, "dash")
+  expect_hits(placeholder("none", 0.05, 1), 0, "none")
+  expect_hits(placeholder("-", 0.05, 1, url), 0, "dash, url")
+  expect_hits(placeholder("(direct) / (none)", 0.022, 1, url), 0, "longer placeholder")
+  expect_hits(placeholder(google, 0.05, 1, url), 0, "url placeholder")
+  expect_hits(placeholder(c("-", google), 0.03, 1, url), 0, "two placeholders")
+  expect_hits(placeholder("(direct) / (none)", 0.022, 1, url, na = 0.45), 0, "longer placeholder and NA")
+  # so is one whose longer values repeat: it would gain, and is left for later
+  expect_hits(placeholder("-", 0.4, 0.02), 0, "dash, repeats")
+
+  # short codes, alone and with a few longer values
   withr::local_seed(4098)
-  codes <- tibble::tibble(i = 1:20000, g = sample(c("-", "none", sprintf("%04d", 1:400)), 20000L, TRUE))
+  codes <- tibble::tibble(i = seq_len(n), g = sample(c("-", "none", sprintf("%04d", 1:400)), n, TRUE))
   expect_hits(codes, 1, "codes")
-  codes$g[sample.int(20000L, 200L)] <- sprintf("customer-account-%08d", rep(1:5, 40L))
+  codes$g[sample.int(n, 200L)] <- sprintf("customer-account-%08d", rep(1:5, 40L))
   expect_hits(codes, 1, "codes and longer values")
+  # names of 3 to 30 characters
+  pool <- substr(strrep(sprintf("%06d ", sample.int(1e6, 500L)), 5L), 1L, sample(3:30, 500L, TRUE))
+  expect_hits(tibble::tibble(i = seq_len(n), g = sample(pool, n, TRUE)), 1, "names")
+  # NA and "" are not short text: the average is that of the other rows
+  expect_hits(placeholder(c("", NA), 0.55, 0.02), 1, "empty and NA")
 })
 
 test_that("short codes with many NA are ranked on large tables only", {
