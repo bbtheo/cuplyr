@@ -354,6 +354,14 @@ gpu_collect_text_max_share <- function(x) {
     .Call(.cuplyr_native$`_cuplyr_gpu_collect_text_max_share`, x)
 }
 
+gpu_collect_hugepages <- function(on) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_collect_hugepages`, on)
+}
+
+gpu_collect_hugepage_count <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_collect_hugepage_count`)
+}
+
 gpu_dim <- function(xptr) {
     .Call(.cuplyr_native$`_cuplyr_gpu_dim`, xptr)
 }

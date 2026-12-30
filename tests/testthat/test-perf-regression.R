@@ -783,6 +783,22 @@ test_that("perf: transfer_download_1e7", {
   }, calibration = "transfer")
 })
 
+# collect() of four double columns of 2e6 rows (64 MB): each column is a large vector,
+# so R takes its memory fresh from the system, and the huge-page advice collect()
+# gives that memory (#417) is what the benchmark guards.
+test_that("perf: collect_fresh_memory_2e6", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  set.seed(20261229)
+  n <- 2e6L
+  gt <- tbl_gpu(data.frame(a = runif(n), b = runif(n), c = rnorm(n), d = runif(n)),
+                lazy = FALSE)
+
+  expect_no_perf_regression("collect_fresh_memory_2e6", function() {
+    collect(gt)
+  }, calibration = "transfer")
+})
+
 # collect() of one text column of 1e6 rows (#410): 50,000 distinct strings take the
 # encoded route (R makes one string per key); all-distinct strings do not, and the
 # benchmark guards what the sketch costs when the route is not taken.
