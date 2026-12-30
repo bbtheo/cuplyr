@@ -9,9 +9,10 @@
 # The last tests are about which keys are ranked (text_rank.hpp). The share of distinct
 # values allowed steps up with the row count and down with the rows that are NA or ""
 # (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
-# passes over such rows cheaply. Below 300,000 rows short codes with many NA are not ranked
-# either (kShortText). At any size a key is not ranked when its distinct strings are on
-# average more than 1.5 times as long as its rows that are neither NA nor ""
+# passes over such rows cheaply. With fewer than 225,000 rows that are neither NA nor "" at
+# most 2,000 values may be distinct (kSmallKey). Below 300,000 rows short codes with many NA
+# are not ranked either (kShortText). At any size a key is not ranked when its distinct
+# strings are on average more than 1.5 times as long as its rows that are neither NA nor ""
 # (kLongerDistinct): that is what a short placeholder such as "-" in many rows looks like.
 
 # Every leading text key with a value ranked, whatever its distinct share.
@@ -137,9 +138,42 @@ test_that("from 300,000 rows more distinct values are allowed, unless many rows 
   t409na_expect(310000L, na = 0, distinct = 0.11, hits = 1)
   t409na_expect(310000L, na = 0.2, distinct = 0.11, hits = 1)
   t409na_expect(310000L, na = 0, distinct = 0.2, hits = 0)
-  t409na_expect(310000L, na = 0.4, distinct = 0.06, hits = 1)
-  t409na_expect(310000L, na = 0.4, distinct = 0.11, hits = 0)
+  # (390,000 rows, so that over 225,000 are not NA: the next test)
+  t409na_expect(390000L, na = 0.4, distinct = 0.06, hits = 1)
+  t409na_expect(390000L, na = 0.4, distinct = 0.11, hits = 0)
   t409na_expect(490000L, na = 0, distinct = 0.2, hits = 0)
+})
+
+test_that("over 2,000 distinct values are ranked from 225,000 rows with text only", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # the distinct values, 10 % to either side of 2,000 (the share allowed is 7.5 %)
+  few <- function(n, filled) 1800 / (n * filled)
+  many <- function(n, filled) 2200 / (n * filled)
+  for (n in c(50000L, 220000L)) {
+    t409na_expect(n, na = 0, distinct = few(n, 1), hits = 1)
+    t409na_expect(n, na = 0, distinct = many(n, 1), hits = 0)
+  }
+  t409na_expect(100000L, na = 0.4, distinct = few(100000L, 0.6), hits = 1)
+  t409na_expect(100000L, na = 0.4, distinct = many(100000L, 0.6), hits = 0)
+  t409na_expect(100000L, na = 0, blank = 0.4, distinct = few(100000L, 0.6), hits = 1)
+  t409na_expect(100000L, na = 0, blank = 0.4, distinct = many(100000L, 0.6), hits = 0)
+  # the rows, which are counted and not estimated
+  t409na_expect(224999L, na = 0, distinct = 0.05, hits = 0)
+  t409na_expect(225000L, na = 0, distinct = 0.05, hits = 1)
+  # NA and "" are left out, together: 220,000 rows have text, then 231,000
+  t409na_expect(400000L, na = 0.45, distinct = 0.05, hits = 0)
+  t409na_expect(420000L, na = 0.45, distinct = 0.05, hits = 1)
+  t409na_expect(400000L, na = 0, blank = 0.45, distinct = 0.05, hits = 0)
+  t409na_expect(420000L, na = 0, blank = 0.45, distinct = 0.05, hits = 1)
+  t409na_expect(400000L, na = 0.2, blank = 0.25, distinct = 0.05, hits = 0)
+  t409na_expect(420000L, na = 0.2, blank = 0.25, distinct = 0.05, hits = 1)
+  # few of them are ranked there too
+  t409na_expect(400000L, na = 0.2, blank = 0.25, distinct = few(400000L, 0.55), hits = 1)
+  # threshold 0 skips the limit
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  t409na_expect(50000L, na = 0, distinct = many(50000L, 1), hits = 1)
 })
 
 test_that("from 500,000 rows up to half of the values may be distinct", {
@@ -181,10 +215,13 @@ test_that("the distinct limit counts the rows that are neither NA nor empty", {
   t409na_expect(20000L, na = 0, blank = 0.4, distinct = 0.11, hits = 0)
   t409na_expect(20000L, na = 0.2, blank = 0.2, distinct = 0.06, hits = 1)
   t409na_expect(20000L, na = 0.2, blank = 0.2, distinct = 0.11, hits = 0)
-  # the lower limit from a quarter NA or "" on, counted together
-  t409na_expect(310000L, na = 0, blank = 0.2, distinct = 0.11, hits = 1)
-  t409na_expect(310000L, na = 0, blank = 0.4, distinct = 0.11, hits = 0)
-  t409na_expect(310000L, na = 0.2, blank = 0.2, distinct = 0.11, hits = 0)
+  # the lower limit from a quarter NA or "" on, counted together (at 390,000 rows over
+  # 225,000 are neither)
+  t409na_expect(390000L, na = 0, blank = 0.2, distinct = 0.11, hits = 1)
+  t409na_expect(390000L, na = 0, blank = 0.4, distinct = 0.06, hits = 1)
+  t409na_expect(390000L, na = 0, blank = 0.4, distinct = 0.11, hits = 0)
+  t409na_expect(390000L, na = 0.2, blank = 0.2, distinct = 0.06, hits = 1)
+  t409na_expect(390000L, na = 0.2, blank = 0.2, distinct = 0.11, hits = 0)
   t409na_expect(510000L, na = 0, blank = 0.2, distinct = 0.4, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.2, hits = 1)
   t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.32, hits = 0)
@@ -256,8 +293,8 @@ test_that("distinct strings over 1.5 times as long as the average row keep the s
   skip_if_no_gpu()
   t409na_force()
   gpu_sorted_min_rows(c(text_rank = 10000L))
-  # at any size
-  for (n in c(10000L, 110000L, 260000L, 520000L)) t409na_expect_both_sides(n)
+  # at any size (a thirtieth of the rows is distinct: at 50,000 rows still under 2,000)
+  for (n in c(10000L, 50000L, 260000L, 520000L)) t409na_expect_both_sides(n)
   # the length of the strings themselves does not matter: 8 bytes beside "-"
   short <- t409na_placeholder(20000L, 1L)
   short$g <- sub("customer-account-", "", short$g, fixed = TRUE)

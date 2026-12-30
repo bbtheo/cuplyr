@@ -36,6 +36,7 @@
 
 #include <rmm/error.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -55,9 +56,14 @@ namespace cuplyr {
 //    little: libcudf's string sort jumps between 200,000 and 250,000 rows (about 2x for 25 byte
 //    text), and 1e4 distinct strings already cost it two thirds of what 2e5 do. It also passes
 //    over NA and "" cheaply, while a rank costs the same on every row.
-// 2. It is not made of short codes with many NA (kShortText): below 300,000 rows a rank of
+// 2. With fewer than 225,000 filled rows it has at most 2,000 distinct strings (kSmallKey). When
+//    a few long values hold most of the rows, the string sort is quick there and a rank took up
+//    to 2.2 times as long, sorting the thousands of others. With fewer distinct strings, or
+//    more filled rows, such a key gains, or with many NA took up to 1.35 times as long.
+//    The limit also gives up text that repeats evenly, most of which would gain.
+// 3. It is not made of short codes with many NA (kShortText): below 300,000 rows a rank of
 //    those saves less than 1 ms, and near the first limit it took about 0.2 ms longer.
-// 3. Its distinct strings are on average at most 1.5 times as long as its filled rows
+// 4. Its distinct strings are on average at most 1.5 times as long as its filled rows
 //    (kLongerDistinct), known once the key is encoded. A shorter placeholder ("-", "(not set)")
 //    in many rows hides distinct text from the first limit; the string sort passes over it
 //    cheaply, while a rank spends its time sorting that text. Ordinary text of 3 to 30
@@ -78,6 +84,12 @@ constexpr RankLimit kRankLimits[] = {
     {0, 0.075, 0.075},  // (from the route's row threshold)
 };
 
+struct SmallKey {
+    cudf::size_type filled;  // below these filled rows
+    double distinct;         // at most
+};
+constexpr SmallKey kSmallKey = {225000, 2000};
+
 struct ShortText {
     cudf::size_type rows;  // below these
     double nulls;          // share of the rows, more than (NA only: "" is not counted yet here)
@@ -94,7 +106,9 @@ inline double rank_max_distinct(cudf::size_type n, cudf::size_type blank) {
     if (blank > 0.5 * n) return 0.0;
     const RankLimit* limit = kRankLimits;
     while (n < limit->rows) ++limit;  // (the last line starts at 0)
-    return (blank <= 0.25 * n ? limit->few_blank : limit->many_blank) * (n - blank);
+    const cudf::size_type filled = n - blank;
+    const double most = (blank <= 0.25 * n ? limit->few_blank : limit->many_blank) * filled;
+    return filled < kSmallKey.filled ? std::min(most, kSmallKey.distinct) : most;
 }
 
 // The bytes of a text column: one offset read back (NA rows that kept their bytes count too:

@@ -554,25 +554,14 @@
   condition once (#109).
 
 * `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
-  `cumsum()`, ... under `group_by()` or `order_by`) are much faster when a text
-  column leads the sort and its values repeat, from 10,000 rows on: the
-  distinct strings are sorted once and the rows by that rank, so 1e6 rows with
-  50,000 distinct values sort in about a fifth of the time. The text key that
-  leads is `arrange()`'s first key, a window function's first group key, or
-  its first order key when it is not grouped; later text keys sort as before.
-  The row order is unchanged (bytes of the UTF-8 text, `NA` last, ties in input
-  order). How often the values must repeat depends on the table: about 13 times
-  each on average on a small one, while from 500,000 rows on twice is usually
-  enough. Text that repeats less keeps the string sort, and so does text that is
-  `NA` or `""` in more than half of the rows, or whose frequent values are much
-  shorter than the others, such as `"-"` in many rows beside long URLs. Finding
-  that out takes a few tenths of a millisecond, at 1e6 rows up to 2 ms. Two
-  kinds of text sort more slowly than before: long text (1,000 bytes or more)
-  whose values are all different, by just under 1 ms per 100 MB, and tables of
-  about 50,000 to 400,000 rows where a few long values are very frequent beside
-  thousands of different ones that are as long and start alike, such as URLs. The
-  latter can take up to 1.6 times as long, or 2.3 times when many rows are `NA`
-  (#409).
+  ...) are much faster on tables of 10,000 rows or more when they sort by a text
+  column first and its values repeat a lot: 1e6 rows with 50,000 distinct values
+  sort in about a fifth of the time. The row order is unchanged. Other text, and
+  text columns after the first, sort as before, apart from a check that usually
+  takes a fraction of a millisecond. Long text gets slower when its values are
+  all different (from 1,000 bytes, by just under 1 ms per 100 MB), and can take up
+  to a third longer when nearly half of the rows are `NA` and a few values fill
+  most of the others (#409).
 
 ## Minor improvements and bug fixes
 
