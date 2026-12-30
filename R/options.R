@@ -281,7 +281,7 @@ cuplyr_option_registry <- list(
   sorted_min_rows = opt_new(
     "sorted_min_rows", NA_real_, "CUPLYR_SORTED_MIN_ROWS",
     opt_parse_rows, opt_unset_na(blank = TRUE),
-    "Internal: row threshold of every sorted fast path and of the text route of collect() (unset: each route's own; 0: every route runs). Read when the binding loads.",
+    "Internal: row threshold of every sorted fast path and of the text routes of collect() and of the sorts (unset: each route's own; 0: every route runs). Read when the binding loads.",
     "a whole number of rows, 0 or more",
     internal = TRUE, default_label = "each route's own threshold"
   ),
@@ -554,8 +554,9 @@ opt_render <- function(x) {
 #'   GPU binding loads (0: each route runs whatever the size; the test suite
 #'   runs its parity tests this way). It also sets the row threshold of the
 #'   text route of `collect()` (a text column with repeated values is encoded
-#'   on the GPU first). Unset (the default): each route keeps its
-#'   own threshold.
+#'   on the GPU first) and of the text route of `arrange()` and the window
+#'   functions (a leading text key is sorted by the rank of its string).
+#'   Unset (the default): each route keeps its own threshold.
 #' * `cuplyr.check_schema_cache` (`CUPLYR_CHECK_SCHEMA_CACHE`): `TRUE` or
 #'   `FALSE` (the default); checks the cached schema of every lazy table on use
 #'   (the environment variable is `1`, `true` or `yes`).

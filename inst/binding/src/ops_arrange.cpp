@@ -1,6 +1,7 @@
 #include "gpu_table.hpp"
 #include "ops_common.hpp"
 #include "sorted_path.hpp"
+#include "text_rank.hpp"
 
 #include <cudf/sorting.hpp>
 
@@ -80,9 +81,22 @@ SEXP gpu_arrange(SEXP xptr, IntegerVector col_indices, LogicalVector descending)
         return share_table(ptr);
     }
 
-    // Stable, as dplyr's sort is: ties keep their order
-    std::unique_ptr<cudf::column> sort_indices =
-        cudf::stable_sorted_order(keys_table, column_order, null_precedence);
+    // A first key of repeated text sorts by the INT32 rank of its string (text_rank.hpp):
+    // same order, same ties. Its NA rows take a rank past the others on the side this key
+    // sorts last, so it has no nulls. Later keys stay as they are. After the sorted check, which saw
+    // the strings: a sorted table encodes nothing. The gather below takes the original rows.
+    // The rank and the keys that view it live in this block only: nothing reads them after
+    // the sort, and they are not alive through the gather.
+    std::unique_ptr<cudf::column> sort_indices;
+    {
+        std::unique_ptr<cudf::column> rank =
+            text_rank(key_views[0], descending[0] ? RankNulls::LastDescending : RankNulls::Last);
+        std::vector<cudf::column_view> ranked_views(key_views);
+        if (rank) ranked_views[0] = rank->view();
+        // Stable, as dplyr's sort is: ties keep their order
+        sort_indices = cudf::stable_sorted_order(rank ? cudf::table_view(ranked_views) : keys_table,
+                                                 column_order, null_precedence);
+    }
     return make_gpu_table_xptr(
         cudf::gather(view, sort_indices->view(), cudf::out_of_bounds_policy::DONT_CHECK));
 }

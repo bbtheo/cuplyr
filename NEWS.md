@@ -553,6 +553,17 @@
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
   condition once (#109).
 
+* `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
+  ...) are much faster on tables of 10,000 rows or more when they sort by a text
+  column first and its values repeat a lot: 1e6 rows with 50,000 distinct values
+  sort in about a fifth of the time. The row order is unchanged. Other text, and
+  text columns after the first, sort as before, apart from a check that usually
+  takes a fraction of a millisecond. Long text gets slower when its values are
+  all different (from 1,000 bytes, by just under 1 ms per 100 MB). A column took
+  up to 1.9 times as long when equally common values fill most of its rows and
+  thousands of longer ones that share a long start, such as links with a session
+  id, occur once (#409).
+
 ## Minor improvements and bug fixes
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
