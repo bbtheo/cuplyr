@@ -221,33 +221,30 @@ test_that("text sizes moved from one page to another give no wrong string", {
   for (mode in hp_modes) expect_identical(hp_read(hp_file("page_index_sizes_moved"), mode)$data$s, want)
 })
 
-# The i-th damaged copy of a file's bytes: 1, 3 or 20 bytes in front of the footer changed.
-hp_damage <- function(b, i) {
-  foot <- sum(as.integer(b[length(b) - 7:4]) * 256^(0:3)) + 8
-  run <- seq_len(c(1, 1, 3, 20)[i %% 4 + 1])
-  at <- 5 + (i * 7919) %% (length(b) - foot - 24)
-  b[at + run - 1] <- as.raw((i * 31 + 7 * run) %% 256)
-  b
-}
-
 test_that("a damaged file that libcudf refuses gives the same error through the host, never rows", {
   skip_if_no_gpu()
-  # Damage that libcudf alone answers with an error. (Other damage it doesn't notice, and some
-  # breaks the GPU for the session, so the numbers are chosen, not drawn.)
-  refused <- list(
-    arrow_layout_snappy = c(5, 7, 14, 19, 23, 29, 34, 46, 79, 82, 85, 86, 98, 109, 115, 118, 120),
-    arrow_layout_gzip_v2 = c(10, 11, 12, 18, 20, 27, 30, 32, 36, 38),
-    arrow_layout_zstd_v2 = c(7)
-  )
+  # One byte of the first page's header changed. libcudf judges most of that before it
+  # decompresses anything. (Damage inside a page it often doesn't notice, or it breaks the GPU
+  # for the session, depending on what lies next to the page in memory: nothing to test against.)
   f <- withr::local_tempfile(fileext = ".parquet")
-  for (name in names(refused)) {
+  for (name in c("arrow_layout_snappy", "arrow_layout_none", "arrow_layout_gzip_v2", "arrow_layout_zstd_v2")) {
     b <- readBin(hp_file(name), "raw", 1e6)
-    for (i in refused[[name]]) {
-      writeBin(hp_damage(b, i), f)
-      want <- hp_read(f, threads = 0)
-      expect_true("cuplyr_error_parquet_invalid" %in% want$class, info = paste(name, i))
-      for (mode in hp_modes) expect_identical(hp_read(f, mode), want, info = paste(name, i, mode))
+    refused <- 0L
+    for (at in 5:20) {
+      for (value in c(0x00, 0x60, 0xff)) {
+        # (a page size running into the next bytes: libcudf 26.02 hangs on it by itself)
+        if (at == 7L && value == 0xff) next
+        bad <- b
+        bad[at] <- as.raw(value)
+        writeBin(bad, f)
+        want <- hp_read(f, threads = 0)
+        if (is.null(want$message)) next
+        refused <- refused + 1L
+        expect_true("cuplyr_error_parquet_invalid" %in% want$class, info = paste(name, at, value))
+        for (mode in hp_modes) expect_identical(hp_read(f, mode), want, info = paste(name, at, value, mode))
+      }
     }
+    expect_gt(refused, 30L)
   }
   expect_identical(hp_read(hp_file("arrow_layout_snappy"), "rewrite")$data, hp_known())
 })
