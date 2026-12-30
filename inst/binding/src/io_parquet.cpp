@@ -942,7 +942,7 @@ void build_filter(const std::vector<FilterAtom>& atoms, ReadFilter& f) {
 struct FilesRead {
     cudf::io::table_with_metadata table;
     std::vector<char> no_int_min;  // int_min_ruled_out()
-    int host_chunks = 0;           // column chunks the host decompressed
+    cuplyr::HostDone host;         // column chunks the host made
 };
 
 // Read the files of `host`, which also says what may be decompressed on the host
@@ -979,7 +979,7 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 throw HostPagesError{"", "", false};
             }
             out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), options);
-            out.host_chunks = cuplyr::parquet_host_chunks(plan);
+            out.host = cuplyr::parquet_host_done(plan);
             return out;
         } catch (const cuplyr::HostPagesNeeded& e) {
             // (each time at least one more, so this ends)
@@ -1006,10 +1006,10 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // is the R-facing GPU type of each output column, `levels` the level vector of a factor column (NULL elsewhere),
 // `filters` the atoms of the pushed predicate (see filter_atoms()). Up to `host_threads` host
 // threads may decompress column chunks; `host_pages` says which: "rule", the ones estimated to be
-// faster there, or "all" (parquet_host_pages.cpp). Flags for R
+// faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Flags for R
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
-// run), host_chunks, lossy, u64_over, dec_over, bad_factor.
+// run), host_chunks, host_text, lossy, u64_over, dec_over, bad_factor.
 //
 // An R error leaves nothing on the GPU: the arguments become C++ values before there is any
 // device memory, no R object is made while columns are held, and the attributes are made in a
@@ -1030,7 +1030,8 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     HostRequest host;
     host.paths = utf8_vector(paths);
     host.threads = Rf_asInteger(host_threads);
-    host.use = r_scalar_utf8(host_pages) == "all" ? HostUse::All : HostUse::Rule;
+    const std::string mode = r_scalar_utf8(host_pages);
+    host.use = mode == "all" ? HostUse::All : mode == "rewrite" ? HostUse::Rewrite : HostUse::Rule;
     if (host.threads <= 0) host.use = HostUse::Needed;
     const double limit = Rf_asReal(num_rows);
     // (the first rows of a file are no more than libcudf decompresses fast)
@@ -1090,7 +1091,8 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         {"row_groups_total", static_cast<int>(md.num_input_row_groups)},
         {"row_groups_after_stats", or_na(md.num_row_groups_after_stats_filter)},
         {"row_groups_after_bloom", or_na(md.num_row_groups_after_bloom_filter)},
-        {"host_chunks", got.host_chunks}};
+        {"host_chunks", got.host.chunks},
+        {"host_text", got.host.text}};
     const std::pair<const char*, const std::vector<int>*> flags[] = {
         {"lossy", &fl.lossy}, {"u64_over", &fl.u64_over}, {"dec_over", &fl.dec_over}, {"bad_factor", &fl.bad_factor}};
     SEXP xptr = out;

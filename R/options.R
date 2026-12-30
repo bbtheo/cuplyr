@@ -544,8 +544,9 @@ opt_render <- function(x) {
 #'   Parquet files without projection and predicate pushdown. See
 #'   [read_parquet_gpu()].
 #' * `cuplyr.parquet_host_threads`: the most CPU threads that decompress the
-#'   pages of a Parquet file where that is faster than on the GPU, a whole
-#'   number from 0 (leave it to the GPU) to 16. The default is 4. See
+#'   pages of a Parquet file, or rewrite its text, where that is faster than
+#'   on the GPU, a whole number from 0 (leave it to the GPU) to 16. The default
+#'   is 4. See
 #'   [read_parquet_gpu()].
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].

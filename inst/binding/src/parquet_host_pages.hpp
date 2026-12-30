@@ -46,7 +46,8 @@ enum class HostUse {
     Alone,   // none: every chunk is libcudf's. One it would decompress in part is an error.
     Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...)
     Rule,    // those, and the ones estimated to be faster on the host
-    All      // every chunk with a codec the host has (tests)
+    All,     // every chunk with a codec the host has, as it is (tests)
+    Rewrite  // as All, and every chunk of text that can be is rewritten (tests)
 };
 
 // What is read, and how.
@@ -79,8 +80,9 @@ struct HostPlan {
 HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<cudf::io::datasource>>& sources,
                            std::vector<cudf::io::parquet::FileMetaData>& metas);
 
-// How many column chunks the host has decompressed.
-int parquet_host_chunks(const HostPlan& plan);
+// How many column chunks the host has made, and how many of them were text that it rewrote.
+struct HostDone { int chunks = 0, text = 0; };
+HostDone parquet_host_done(const HostPlan& plan);
 
 // The pinned memory kept between reads, in bytes; freeing it returns what there was.
 size_t parquet_host_pinned();

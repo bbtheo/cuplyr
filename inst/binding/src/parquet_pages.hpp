@@ -31,6 +31,10 @@ struct Page {
     bool packed = true;  // false: a v2 page stored uncompressed
     int64_t values = 0;  // 0 for a dictionary page
     size_t out = 0;      // where the new header goes in the chunk made on the host
+    int kind = 0;        // 5 a data page, 7 a dictionary, 8 a v2 data page
+    // As the header says it, whatever that is; -1: it doesn't. (For the text pages that are rewritten.)
+    int64_t enc = -1, def_enc = -1, rep_enc = -1, nulls = -1, rows = -1, strings = -1;
+    size_t def = 0;      // the bytes of a v2 page's definition levels, the last of `raw`
     std::vector<uint8_t> head;  // the header of the same page, uncompressed
 };
 
@@ -112,6 +116,8 @@ constexpr size_t kLongestHeader = size_t(1) << 24;  // (statistics can be long)
 inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     Thrift t{p, n};
     int64_t type = -1, unc = -1, comp = -1, def = 0, rep = 0, values = -1;
+    pg.packed = true;
+    pg.enc = pg.def_enc = pg.rep_enc = pg.nulls = pg.rows = -1;
     int64_t sub = 0;  // the field of the page's own struct: 5 a data page, 7 a dictionary, 8 a v2 data page
     size_t sub_at = 0, sub_end = 0;
     t.fields(0, [&](int64_t id, int wire) {
@@ -125,7 +131,10 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
             sub_at = t.pos;
             t.fields(1, [&](int64_t f, int w) {
                 if (f == 1 && w == 5) { values = t.whole(); return true; }
+                if (f == (id == 8 ? 4 : 2) && w == 5) { pg.enc = t.zigzag(); return true; }
+                if (id == 5 && (f == 3 || f == 4) && w == 5) { (f == 3 ? pg.def_enc : pg.rep_enc) = t.zigzag(); return true; }
                 if (id != 8) return false;
+                if ((f == 2 || f == 3) && w == 5) { (f == 2 ? pg.nulls : pg.rows) = t.zigzag(); return true; }
                 if (f == 5 && w == 5) { def = t.whole(); return true; }
                 if (f == 6 && w == 5) { rep = t.whole(); return true; }
                 if (f == 7) { pg.packed = w == 1; return true; }
@@ -145,6 +154,9 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     pg.unc = size_t(unc);
     pg.raw = size_t(def + rep);
     pg.values = sub == 7 ? 0 : values;
+    pg.strings = sub == 7 ? values : -1;
+    pg.kind = int(sub);
+    pg.def = size_t(def);
     auto& h = pg.head;
     h.clear();
     const auto i32 = [&h](int64_t v) {

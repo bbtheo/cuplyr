@@ -843,9 +843,20 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *Which chunks* (`pick_faster()`, `cost_of()`): estimated costs per codec, fitted on two cards.
     They scale with the GPU's clock and number of units and with the number of threads, not with the
     CPU's speed: a much slower CPU beside a fast GPU gets the host more often than it should. Refit
-    with `parquet_host_pages("all")` against the option at 0; a wrong choice for the host is the
-    worse mistake. The rule counts every row group of the read, also those a filter then leaves out;
+    with `parquet_host_pages("all")` and `("rewrite")` against the option at 0; a wrong choice for the host
+    is the worse mistake. The rule counts every row group of the read, also those a filter then leaves out;
     only the chunks libcudf asks for are made.
+  - *Text* (`rewrite()`, `make_text()`, `parquet_text_pages.hpp`): libcudf goes through the strings of a
+    dictionary or PLAIN page, and through the dictionary indices of any other, one after the other, one thread
+    per page. That is the slow part of arrow's 1 MB dictionaries, of DuckDB's pages of 122,880 rows and of
+    older arrow's pages of a million indices. Such a chunk of a flat text column is rewritten: v1 pages of
+    about 16,384 rows or 512 KB, DELTA_LENGTH_BYTE_ARRAY, no dictionary. `rewrite()` runs in the plan: it
+    reads the page headers and the dictionary and works out how large the new pages can get, because the chunk
+    needs a place before libcudf asks for it. The new pages follow one another, so the units of a chunk take
+    their places in order (`Job::turn`). `pick_faster()` weighs this walk (`text_cost()`, `walk_ms`) beside
+    the decompression and tries a few limits for it. A chunk with other encodings, over 2^24 rows, or that
+    would grow more than 64 times stays as it is; a length, level or index that doesn't fit is refused, and
+    libcudf alone reads the file. A page of many rows of numbers is as slow in libcudf and isn't cut.
   - *Which chunks must go* (`PageLook`): libcudf decompresses only the first member of a gzip
     page and the first frame of a zstd page, and says nothing. A range with gzip or zstd chunks that are
     left to libcudf is therefore read by `Passing`, through pinned slots, and the look goes from page to
@@ -863,9 +874,10 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     when the path names another file by now, it reads through libcudf's source. A slot that can't be pinned
     is ordinary memory, and work whose thread doesn't start is done by the others.
     `gpu_parquet_host_simulate()` makes each of these fail. `.onUnload()` frees the pinned slots.
-  - `parquet_pages.hpp` and `parquet_snappy.hpp` read untrusted bytes. They need neither libcudf nor
+  - `parquet_pages.hpp`, `parquet_text_pages.hpp` and `parquet_snappy.hpp` read untrusted bytes. They need neither libcudf nor
     R, so they can run under a sanitizer on their own: do that after changing them.
-  - `parquet_last_read()$host_chunks` is the number of chunks the host took.
+  - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
+    them it rewrote.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
   type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are

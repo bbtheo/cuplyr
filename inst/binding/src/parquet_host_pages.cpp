@@ -8,6 +8,9 @@
 // struct handed to libcudf holds those offsets and the codec UNCOMPRESSED. pick_faster() decides which
 // chunks are worth it.
 //
+// Text can be slow for another reason: libcudf goes through the strings of a page, and the dictionary indices,
+// one after the other. The pages of such a chunk are rewritten on the way (parquet_text_pages.hpp).
+//
 // Some chunks must come this way: libcudf decompresses only the first member of a gzip page, and only
 // the first frame of a zstd page, and says nothing (#424). So the ranges with gzip and zstd chunks that are
 // left to libcudf are read here too, and PageLook goes over their pages while the bytes pass. When it finds
@@ -23,6 +26,7 @@
 #include "cuplyr_compat.hpp"
 #include "parquet_pages.hpp"
 #include "parquet_snappy.hpp"
+#include "parquet_text_pages.hpp"
 
 #include <cudf/io/detail/codec.hpp>
 #include <cudf/io/types.hpp>
@@ -47,6 +51,7 @@
 #include <set>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -195,6 +200,13 @@ private:
     }
 };
 
+// A chunk of text whose pages are rewritten.
+struct Text {
+    std::vector<Page> pages;        // its data pages
+    text::Dict dict;
+    bool optional = false;          // can it hold nulls?
+};
+
 struct Chunk {                      // a column chunk
     HostChunkId id;
     const File* file = nullptr;
@@ -203,6 +215,7 @@ struct Chunk {                      // a column chunk
     Compression codec = Compression::UNCOMPRESSED;
     bool needed = false;            // see HostPagesError
     size_t vat = 0, vlen = 0;       // where libcudf sees one that is made here
+    std::shared_ptr<const Text> text;  // null: its pages stay what they are, uncompressed
 };
 
 // A look at a file through a KB of it, for small pieces that lie close together. (4 KB made the look at
@@ -253,7 +266,7 @@ std::pair<std::vector<Page>, size_t> pages_of(const Chunk& c, Reader& reader) {
         at = pg.in + pg.comp;
         seen += pg.values;
         const size_t n = pg.comp - pg.raw, want = pg.unc - pg.raw;
-        if (pg.packed ? want / most_per_byte(c.codec) > n : want != n) throw PageError{"a page of an impossible size"};
+        if (pg.packed && c.codec != Compression::UNCOMPRESSED ? want / most_per_byte(c.codec) > n : want != n) throw PageError{"a page of an impossible size"};
         pg.out = out;
         out += pg.head.size() + pg.unc;
         pages.push_back(std::move(pg));
@@ -275,6 +288,95 @@ bool look_at(const Chunk& c, Reader& reader) {
         if (s != PageLook::More) return s == PageLook::Several;
     }
     return false;
+}
+
+// ---------------------------------------------------------------- text to rewrite
+
+// The bytes of a page after its v2 levels, decompressed into `raw` if need be. `in` is the page. Either way,
+// text::kSlack bytes after them can be read, if they can after the page.
+const uint8_t* page_values(const Page& pg, Compression codec, const uint8_t* in, Buffer& raw) {
+    if (!pg.packed || codec == Compression::UNCOMPRESSED) return in + pg.raw;
+    uint8_t* const d = raw.need(pg.unc - pg.raw + std::max(text::kSlack, kSnappySlack));
+    decode(codec, in + pg.raw, pg.comp - pg.raw, d, pg.unc - pg.raw);
+    return d;
+}
+
+// A data page of a text chunk, ready to be read.
+text::Data text_data(const Text& t, const Page& pg, Compression codec, const uint8_t* in, Buffer& raw) {
+    text::Data d;
+    d.p = page_values(pg, codec, in, raw);
+    d.end = d.p + (pg.unc - pg.raw);
+    d.rows = pg.values;
+    if (pg.kind == 8) d.nulls = pg.nulls;
+    if (t.optional && pg.kind == 8) {
+        d.levels = in, d.levels_end = in + pg.def;
+    } else if (t.optional) {
+        if (d.end - d.p < 4 || load32(d.p) > size_t(d.end - d.p) - 4) throw PageError{"levels run past their page"};
+        d.levels = d.p + 4, d.levels_end = d.p = d.levels + load32(d.p);
+    }
+    if (pg.enc != text::kPlain) d.dict = &t.dict;
+    return d;
+}
+
+// A page whose header says nothing but what a page of flat text can be. Any other stays as it is, for libcudf
+// to read or to refuse.
+bool plain_text_page(const Page& pg, bool optional, bool dict) {
+    const bool coded = pg.enc == text::kDict || pg.enc == text::kDictOld;
+    if (pg.kind == 7) return pg.enc == text::kPlain || pg.enc == text::kDictOld;
+    if (pg.enc != text::kPlain && !(coded && dict)) return false;
+    if (pg.kind == 5) return pg.def_enc == text::kRle && (pg.rep_enc == text::kRle || pg.rep_enc == 4);
+    return pg.raw == pg.def && (optional || pg.def == 0) && pg.rows == pg.values && pg.nulls >= 0 && pg.nulls <= pg.values;
+}
+
+// Makes a chunk one that is rewritten: finds its pages, reads its dictionary and sets `vlen` to the most that the
+// new pages take. False: it stays as it is, because of its encodings or because it would grow too much: a few
+// bytes of dictionary indices can stand for millions of long strings.
+bool rewrite(Chunk& c, bool optional, Reader& reader) {
+    auto t = std::make_shared<Text>();
+    t->optional = optional;
+    reader.prefetch(*c.file, c.at, c.len);  // (else each header of a cold file would wait for the disk)
+    auto [pages, bytes] = pages_of(c, reader);
+    if (bytes > c.vlen) throw PageError{"a column chunk is larger than its footer says"};
+    if (pages.empty() || c.values > text::kMaxRows) return false;
+    const bool dict = pages.front().kind == 7;
+    for (size_t k = 0; k < pages.size(); ++k) {
+        if (!plain_text_page(pages[k], optional, dict) || (pages[k].kind == 7 && k > 0)) return false;
+    }
+    const size_t most = (size_t(1) << 20) + 64 * bytes;
+    Buffer in, raw;
+    const auto page = [&](const Page& pg) {
+        uint8_t* const d = in.need(pg.comp + text::kSlack);
+        reader.read(*c.file, pg.in, pg.comp, d);
+        return d;
+    };
+    double mean = 0;
+    if (dict) {
+        const Page& pg = pages.front();
+        t->dict = text::Dict(page_values(pg, c.codec, page(pg), raw), pg.unc, pg.strings);
+        if (t->dict.n > 0) mean = double(t->dict.off.back()) / t->dict.n;
+    }
+    std::unique_ptr<text::Block> block;
+    size_t size = 0;
+    for (const Page& pg : pages) {
+        if (pg.kind == 7) continue;
+        const size_t rows = size_t(pg.values);
+        size_t data = pg.unc;
+        if (pg.enc != text::kPlain) {
+            // (the strings are counted when the longest says too little)
+            data = rows * 4 + rows * t->dict.longest;
+            if (double(data) > 2 * double(rows) * (4 + mean) + (1 << 20)) {
+                if (!block) block = std::make_unique<text::Block>();
+                data = rows * 4 + text::count_chars(text_data(*t, pg, c.codec, page(pg), raw), *block);
+            }
+        }
+        size += text::most_bytes(rows, data);
+        if (size > most) return false;
+    }
+    if (dict) pages.erase(pages.begin());
+    t->pages = std::move(pages);
+    c.vlen = size;
+    c.text = std::move(t);
+    return true;
 }
 
 // ---------------------------------------------------------------- threads
@@ -382,6 +484,44 @@ struct Lane {
     }
 };
 
+// Sends bytes to one place on the device, in order.
+class Out {
+public:
+    Out(Lane& lane, uint8_t* dst, cudaStream_t stream) : lane_(lane), dst_(dst), stream_(stream) {}
+    void put(const uint8_t* p, size_t n) {
+        while (n > 0) {
+            if (room_ == 0) next();
+            const size_t k = std::min(n, room_);
+            std::memcpy(o_, p, k);
+            o_ += k, room_ -= k, p += k, n -= k;
+        }
+    }
+    // A string with text::kSlack readable bytes after it.
+    void string(const uint8_t* p, size_t n) {
+        if (n > 64 || room_ < n + text::kSlack) return put(p, n);
+        for (size_t k = 0; k < n; k += 16) std::memcpy(o_ + k, p + k, 16);
+        o_ += n, room_ -= n;
+    }
+    void flush() {
+        if (o_ == nullptr || room_ == kSlotBytes) return;
+        const size_t n = kSlotBytes - room_;
+        lane_.send(dst_, n, stream_);
+        dst_ += n;
+        o_ = nullptr, room_ = 0;
+    }
+
+private:
+    Lane& lane_;
+    uint8_t* dst_;
+    cudaStream_t stream_;
+    uint8_t* o_ = nullptr;
+    size_t room_ = 0;  // left in the slot
+    void next() {
+        flush();
+        o_ = lane_.open(), room_ = kSlotBytes;
+    }
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------- one read's work
@@ -459,13 +599,17 @@ struct HostPages {
         const Chunk* chunk;
         uint8_t* dst;
         cudaStream_t stream;
+        // Rewritten pages follow one another, and what they take is known when they are made. So the units of such
+        // a chunk take their places in turn: the next one is `turn`, and its place `at`.
+        size_t turn = 0, at = 0;
     };
     // A run of its pages, for one thread.
     struct Unit {
-        const Job* job;
+        Job* job;
         std::vector<Page> pages;
         size_t at, len;     // in the file
-        size_t bytes;       // on the device
+        size_t bytes;       // on the device; of a rewritten chunk before that
+        size_t turn = 0;
     };
     int threads = 1;
     std::vector<File> files;
@@ -477,7 +621,7 @@ struct HostPages {
     Passing passing;
     std::vector<cudaStream_t> streams;    // of what was asked for
     std::exception_ptr broken;            // why `passing` stopped
-    int done = 0;                         // chunks decompressed
+    HostDone done;                        // chunks made
     bool odd = false;                     // libcudf asked for something that isn't whole chunks
     std::thread reader;
 
@@ -528,14 +672,20 @@ struct HostPages {
         }
     };
 
-    static std::vector<Unit> cut(const Job& j, Reader& reader) {
+    static std::vector<Unit> cut(Job& j, Reader& reader) {
         const Chunk& c = *j.chunk;
-        auto [pages, bytes] = pages_of(c, reader);
-        if (bytes > c.vlen) throw PageError{"a column chunk is larger than its footer says"};
+        std::vector<Page> pages;
+        if (c.text) {
+            pages = c.text->pages;
+        } else {
+            size_t bytes = 0;
+            std::tie(pages, bytes) = pages_of(c, reader);
+            if (bytes > c.vlen) throw PageError{"a column chunk is larger than its footer says"};
+        }
         std::vector<Unit> out;
         for (Page& pg : pages) {
             const size_t more = pg.head.size() + pg.unc;
-            if (out.empty() || out.back().bytes + more > kUnitBytes) out.push_back(Unit{&j, {}, pg.in, 0, 0});
+            if (out.empty() || out.back().bytes + more > kUnitBytes) out.push_back(Unit{&j, {}, pg.in, 0, 0, out.size()});
             Unit& u = out.back();
             u.bytes += more;
             u.len = pg.in + pg.comp - u.at;
@@ -549,6 +699,9 @@ struct HostPages {
         Lane lane;
         Reader reader;
         Buffer in, large;
+        std::vector<Buffer> raw;  // (text) the pages of a unit, decompressed, and what becomes of them
+        std::vector<text::Made> made;
+        std::unique_ptr<text::Block> block;
     };
 
     static void make(const Unit& u, Hand& h) {
@@ -576,10 +729,45 @@ struct HostPages {
         }
     }
 
+    // The same for a chunk that is rewritten. The units of a chunk are taken in order, so the ones before this one
+    // are being made or done, and none waits for one that hasn't begun.
+    static void make_text(const Unit& u, Hand& h, Work& w) {
+        Job& j = *u.job;
+        const Chunk& c = *j.chunk;
+        const size_t n = u.pages.size();
+        const uint8_t* const in = h.in.need(u.len + text::kSlack);
+        h.reader.read(*c.file, u.at, u.len, h.in.p.get());
+        if (h.raw.size() < n) h.raw.resize(n), h.made.resize(n);
+        if (!h.block) h.block = std::make_unique<text::Block>();
+        std::vector<text::Data> data(n);
+        size_t total = 0, at = 0;
+        for (size_t k = 0; k < n; ++k) {
+            data[k] = text_data(*c.text, u.pages[k], c.codec, in + (u.pages[k].in - u.at), h.raw[k]);
+            text::read_page(data[k], *h.block, h.made[k]);
+            total += h.made[k].bytes;
+        }
+        {
+            std::unique_lock<std::mutex> l(w.mu);
+            w.more.wait(l, [&] { return w.error || j.turn == u.turn; });
+            if (w.error) return;
+            at = j.at;
+            if (total > c.vlen - at) throw PageError{"rewritten text of the wrong size"};
+            j.at += total;
+            ++j.turn;
+        }
+        w.more.notify_all();
+        Out o(h.lane, j.dst + at, j.stream);
+        for (size_t k = 0; k < n; ++k) {
+            text::write_page(data[k], h.made[k], *h.block, [&](const uint8_t* p, size_t size) { o.put(p, size); },
+                             [&](const uint8_t* p, size_t size) { o.string(p, size); });
+        }
+        o.flush();
+    }
+
     // One thread's part: cut chunks into units while there are any, then make units.
     static void take_part(Work& w, int id, int device) {
-        Hand h{Lane{&slots()[size_t(2 * id)]}, {}, {}, {}};
-        const Job* job = nullptr;
+        Hand h{Lane{&slots()[size_t(2 * id)]}, {}, {}, {}, {}, {}, {}};
+        Job* job = nullptr;
         try {
             if (id > 0 && cudaSetDevice(device) != cudaSuccess) throw PageError{"no CUDA device"};  // (a new thread starts on device 0)
             for (;;) {
@@ -596,7 +784,7 @@ struct HostPages {
                     // The units are made about in the file's order, which the disk's read-ahead follows, but for
                     // those of a page larger than a slot: they are first, or the last thread would be alone with one.
                     for (Unit& u : got) {
-                        if (u.bytes + kSnappySlack > kSlotBytes) w.units.push_front(std::move(u));
+                        if (u.bytes + kSnappySlack > kSlotBytes && !job->chunk->text) w.units.push_front(std::move(u));
                         else w.units.push_back(std::move(u));
                     }
                     w.more.notify_all();
@@ -605,7 +793,8 @@ struct HostPages {
                     w.units.pop_front();
                     l.unlock();
                     job = u.job;
-                    make(u, h);
+                    if (job->chunk->text) make_text(u, h, w);
+                    else make(u, h);
                 } else {
                     return;
                 }
@@ -681,7 +870,7 @@ struct HostPages {
         if (!err && !passing.several.empty()) err = std::make_exception_ptr(HostPagesNeeded{passing.several});
         const std::vector<cudaStream_t> used = std::exchange(streams, {});
         if (!err) {
-            done += int(w.todo.size());
+            for (const Job& j : w.todo) ++done.chunks, done.text += j.chunk->text != nullptr;
             return;
         }
         for (cudaStream_t s : used) cudaStreamSynchronize(s);
@@ -768,7 +957,10 @@ private:
 struct Candidate {
     HostChunkId id;
     cudf::io::parquet::ColumnChunk* chunk;
+    bool text = false, optional = false;  // flat text (that can hold nulls)
+    bool host = false, rewrite = false;   // what pick_faster() says
     double page_ms = 0, bytes_ms = 0, host_ms = 0;
+    double walk_ms = 0, rewrite_ms = 0;
 };
 
 // What a codec costs. The GPU gives a page one thread block, so a set of pages takes the largest page's
@@ -783,7 +975,8 @@ struct Cost { double page, bytes, work, extra, each, fixed; };
 Cost cost_of(Compression c) {
     switch (c) {
     case Compression::SNAPPY: return {5, 0.07, 0.02, 0.35, 0.00015, 0.45};
-    case Compression::ZSTD: return {9, 0.28, 0.13, 0, 0.0006, 1};
+    case Compression::ZSTD: return {9, 0.28, 0.13, 0, 0.001, 1};
+    case Compression::UNCOMPRESSED: return {0, 0, 0, 0, 0, 0};
     default: return {130, 0.5, 0.7, 0, 0.0007, 0.45};  // gzip
     }
 }
@@ -828,32 +1021,55 @@ bool sensible(const cudf::io::parquet::ColumnChunk& cc, int64_t rows, size_t fil
     return m.total_uncompressed_size > 0 && m.total_uncompressed_size / int64_t(most_per_byte(m.codec)) <= len;
 }
 
-// A chunk's number of data pages, if its footer says it, or 0.
-double data_pages(const ColumnChunkMetaData& m) {
-    double pages = 0;
-    if (m.encoding_stats) {
-        for (const auto& s : *m.encoding_stats) {
-            if (s.page_type != cudf::io::parquet::PageType::DICTIONARY_PAGE) pages += s.count;
-        }
-    }
-    return pages;
+// Marks a candidate that is a column of text with one string per row at most, by the file's schema.
+void see_text(Candidate& c, const FileMetaData& md) {
+    using cudf::io::parquet::ConvertedType;
+    using cudf::io::parquet::FieldRepetitionType;
+    using cudf::io::parquet::LogicalType;
+    using cudf::io::parquet::Type;
+    const auto& m = c.chunk->meta_data;
+    const auto at = c.chunk->schema_idx;
+    if (at <= 0 || size_t(at) >= md.schema.size() || m.type != Type::BYTE_ARRAY || m.path_in_schema.size() != 1) return;
+    const auto& e = md.schema[size_t(at)];
+    c.text = e.type == m.type && e.parent_idx == 0 && e.num_children == 0 && e.repetition_type != FieldRepetitionType::REPEATED &&
+             !(e.converted_type && *e.converted_type == ConvertedType::DECIMAL) &&
+             !(e.logical_type && e.logical_type->type == LogicalType::DECIMAL);
+    c.optional = e.repetition_type == FieldRepetitionType::OPTIONAL;
 }
 
-// About the uncompressed size of a chunk's largest page, and how many pages it has. The footer gives the
-// dictionary page's place, and usually how many data pages there are, which are about equally large. For a
-// writer that leaves the count out (DuckDB) the header of the first data page is read; a chunk under 64 KB
-// isn't worth that.
-struct Shape { double largest, pages; };
+// About a chunk's pages: the uncompressed bytes of its dictionary page and of its largest data page, their number,
+// and whether data pages have PLAIN values or indices. The footer gives the dictionary page's place, and usually
+// how many data pages there are, which are about equally large. For a writer that leaves the count out (DuckDB)
+// the header of the first data page is read; a chunk under 64 KB isn't worth that.
+struct Shape {
+    double dict = 0, data = 0, pages = 1;
+    bool plain = false, coded = false;
+};
 Shape shape_of(const ColumnChunkMetaData& m, const File& f, Reader& reader) {
+    using cudf::io::parquet::Encoding;
     const double unc = double(m.total_uncompressed_size);
-    const double dict = m.dictionary_page_offset != 0 ? std::min(unc, double(m.data_page_offset - m.dictionary_page_offset) * unc / double(m.total_compressed_size)) : 0;
-    const double pages = data_pages(m);
-    if (pages > 0) return {std::max(dict, (unc - dict) / pages), pages};
-    if (unc <= 64 << 10) return {unc, 1};
-    Window w(reader, f, size_t(chunk_at(m) + m.total_compressed_size));
-    Page pg;
-    header_at(w, size_t(m.data_page_offset), pg);
-    return {std::max(dict, double(pg.unc)), std::max(1.0, (unc - dict) / std::max(1.0, double(pg.unc)))};
+    Shape s;
+    if (m.dictionary_page_offset != 0) s.dict = std::min(unc, double(m.data_page_offset - m.dictionary_page_offset) * unc / double(m.total_compressed_size));
+    double pages = 0;
+    if (m.encoding_stats) {
+        for (const auto& e : *m.encoding_stats) {
+            if (e.page_type == cudf::io::parquet::PageType::DICTIONARY_PAGE || e.count <= 0) continue;
+            pages += e.count;
+            (e.encoding == Encoding::PLAIN ? s.plain : s.coded) = true;
+        }
+    }
+    if (pages > 0) {
+        s.data = (unc - s.dict) / pages, s.pages = pages;
+    } else if (unc <= 64 << 10) {
+        s.dict = 0, s.data = unc;
+    } else {
+        Window w(reader, f, size_t(chunk_at(m) + m.total_compressed_size));
+        Page pg;
+        header_at(w, size_t(m.data_page_offset), pg);
+        s.data = double(pg.unc), s.pages = std::max(1.0, (unc - s.dict) / std::max(1.0, s.data));
+        (pg.enc == text::kPlain ? s.plain : s.coded) = true;
+    }
+    return s;
 }
 
 // What a chunk costs the host beyond moving its compressed bytes, on four threads.
@@ -863,34 +1079,90 @@ double host_cost(const ColumnChunkMetaData& m, double pages) {
     return t.work * unc + t.extra * std::max(0.0, unc - comp) + t.each * pages;
 }
 
-// Moves the chunks that are faster on the host to the front of `c` and returns their number. A few large
-// pages go to the host, many small ones stay on the GPU, and a file whose chunks are all cheap to
-// decompress skips the GPU's decompression altogether: the chunks are sorted by their largest page, and
-// the host takes as many from the top as make the two parts together cheapest.
+// Text takes the GPU more time after it is decompressed: it goes through the strings of a dictionary page, those of
+// a PLAIN page and the indices of any other on one thread per page. ms per string or index, and per MB, on the T1000.
+// The RTX 5070 with its twice as fast clock takes three quarters of that: the thread waits for memory.
+constexpr double kDictString = 0.04e-3, kDictMB = 9.5, kPlainString = 0.135e-3, kPlainMB = 1.8, kIndex = 0.025e-3;
+double walk_scale() { return (1 + gpu().clock) / 2; }
+// Rewriting it on the host, beside decompressing it, on four threads: per MB of characters and per string, and each
+// MB of a dictionary, which one thread reads.
+constexpr double kTextMB = 0.1, kTextString = 3.1e-6, kTextDictMB = 1.0;
+constexpr double kLeastDict = 48 << 10;  // a dictionary of fewer bytes isn't looked at
+
+// Sets a text candidate's `walk_ms` and `rewrite_ms`.
+void text_cost(Candidate& k, const Shape& p, const File& f, Reader& reader, int threads) {
+    const auto& m = k.chunk->meta_data;
+    const double rows = double(m.num_values);
+    double each = double(m.total_uncompressed_size) / rows, walk = 0;  // bytes of a string, 4 of them its length
+    if (p.dict >= kLeastDict) {
+        Window w(reader, f, size_t(m.data_page_offset));
+        Page pg;
+        header_at(w, size_t(m.dictionary_page_offset), pg);
+        if (pg.strings <= 0) return;
+        each = double(pg.unc) / double(pg.strings);
+        walk = kDictString * double(pg.strings) + kDictMB * double(pg.unc) / 1e6;
+    }
+    each = std::max(each, 4.0);
+    double data = 0;
+    if (p.plain) data = kPlainString * p.data / each + kPlainMB * p.data / 1e6;
+    if (p.coded) data = std::max(data, kIndex * rows / p.pages);
+    k.walk_ms = walk_scale() * (walk + data);
+    k.rewrite_ms = 4.0 / std::min(threads, 4) * (kTextMB * rows * each / 1e6 + kTextString * rows + cost_of(m.codec).work * double(m.total_uncompressed_size) / 1e6) +
+                   kTextDictMB * p.dict / 1e6 / std::min(threads, 4);
+}
+
+// Which chunks are faster on the host: moves them to the front of `c`, marks the ones to rewrite and returns their
+// number. A few large pages go to the host, many small ones stay on the GPU, and a file whose chunks are all cheap to
+// decompress skips the GPU's decompression altogether: the chunks are sorted by their largest page, and the host takes
+// as many from the top as make the two parts together cheapest. The same goes for the pages of text that take the GPU
+// long after that: the chunks with the longest are rewritten, for a few choices of what is long.
 size_t pick_faster(std::vector<Candidate>& c, const std::vector<File>& files, int threads) {
-    double gpu_bytes = 0, fixed = 0;
+    double gpu_bytes = 0, fixed = 0, longest = 0;
     Reader reader;
     for (auto& k : c) {
         const auto& m = k.chunk->meta_data;
         const Cost t = cost_of(m.codec);
         const Shape p = shape_of(m, files[k.id.file], reader);
         const double part = m.codec == Compression::GZIP ? std::min(1.0, double(m.total_compressed_size) / double(m.total_uncompressed_size)) : 1;
-        k.page_ms = gpu().clock * t.page * part * p.largest / 1e6;
+        k.page_ms = gpu().clock * t.page * part * std::max(p.dict, p.data) / 1e6;
         k.bytes_ms = gpu().all * t.bytes * double(m.total_uncompressed_size) / 1e6;
         k.host_ms = kHostChunkMs + 4.0 / std::min(threads, 4) * host_cost(m, p.pages);
+        if (k.text) text_cost(k, p, files[k.id.file], reader, threads);
         gpu_bytes += k.bytes_ms;
         fixed = std::max(fixed, t.fixed);
+        longest = std::max(longest, k.walk_ms);
     }
     std::stable_sort(c.begin(), c.end(), [](const Candidate& a, const Candidate& b) { return a.page_ms > b.page_ms; });
-    double host = 0, best = 0, none = 0;
-    size_t take = 0;
-    for (size_t k = 0; k <= c.size(); ++k) {
-        const double total = host + (k < c.size() ? fixed + c[k].page_ms + gpu_bytes : 0);
-        if (k == 0) none = best = total;
-        else if (total < best) best = total, take = k;
-        if (k < c.size()) host += c[k].host_ms, gpu_bytes -= c[k].bytes_ms;
+    // The host takes the chunks before `take`, and rewrites those that would be walked longer than `walk`.
+    struct Choice { double ms, walk; size_t take; };
+    const auto cheapest = [&](double walk) {
+        double host = 0, bytes = gpu_bytes, left = 0;  // `left`: the longest walk that is left
+        for (const Candidate& k : c) {
+            if (k.walk_ms > walk) host += k.rewrite_ms, bytes -= k.bytes_ms;
+            else left = std::max(left, k.walk_ms);
+        }
+        Choice best{std::numeric_limits<double>::infinity(), walk, 0};
+        for (size_t i = 0; i <= c.size(); ++i) {
+            if (i < c.size() && c[i].walk_ms > walk) continue;
+            const double ms = left + host + (i < c.size() && c[i].page_ms > 0 ? fixed + c[i].page_ms + bytes : 0);
+            if (ms < best.ms) best = {ms, walk, i};
+            if (i < c.size()) host += c[i].host_ms, bytes -= c[i].bytes_ms;
+        }
+        return best;
+    };
+    double none = longest + gpu_bytes;
+    if (!c.empty() && c[0].page_ms > 0) none += fixed + c[0].page_ms;
+    Choice best = cheapest(longest);
+    for (double walk = longest / 1.4; longest >= 1 && walk > 0.2; walk = walk / 1.4) {
+        const Choice k = cheapest(walk);
+        if (k.ms < best.ms) best = k;
     }
-    return best < 0.85 * none ? take : 0;  // (a near tie stays on the GPU)
+    if (best.ms >= 0.85 * none) return 0;  // (a near tie stays on the GPU)
+    for (size_t i = 0; i < c.size(); ++i) {
+        c[i].rewrite = c[i].walk_ms > best.walk;
+        c[i].host = c[i].rewrite || (i < best.take && can_decode(c[i].chunk->meta_data.codec));
+    }
+    return size_t(std::stable_partition(c.begin(), c.end(), [](const Candidate& k) { return k.host; }) - c.begin());
 }
 
 }  // namespace
@@ -918,8 +1190,9 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
                 if (rg.num_rows == 0 && m.num_values == 0) continue;
                 if (m.path_in_schema.empty() || (!wanted.empty() && !wanted.count(m.path_in_schema[0]))) continue;
                 if (!sensible(cc, rg.num_rows, work->files[i].size)) alone = true;
-                if (!can_decode(m.codec) || !placed(m, work->files[i].size)) continue;
-                const Candidate c{{i, g, k}, &cc};
+                Candidate c{{i, g, k}, &cc};
+                if (req.use == HostUse::Rule || req.use == HostUse::Rewrite) see_text(c, metas[i]);
+                if (!(can_decode(m.codec) || (c.text && m.codec == Compression::UNCOMPRESSED)) || !placed(m, work->files[i].size)) continue;
                 (several.count(c.id) ? taken : rest).push_back(c);
             }
         }
@@ -933,7 +1206,8 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
         std::vector<Chunk> looks;
         looks.reserve(from.size());
         for (const Candidate& k : from) {
-            if (k.chunk->meta_data.codec != Compression::SNAPPY) looks.push_back(chunk_of(k));
+            const Compression codec = k.chunk->meta_data.codec;
+            if (codec == Compression::GZIP || codec == Compression::ZSTD) looks.push_back(chunk_of(k));
         }
         const auto before = [](const Chunk& a, const Chunk& b) { return a.id.file != b.id.file ? a.id.file < b.id.file : a.at < b.at; };
         if (!std::is_sorted(looks.begin(), looks.end(), before)) std::sort(looks.begin(), looks.end(), before);
@@ -962,8 +1236,9 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     if (rest.empty() && taken.empty()) return plan;
 
     size_t take = 0;
-    if (req.use == HostUse::All) {
+    if (req.use == HostUse::All || req.use == HostUse::Rewrite) {
         take = rest.size();
+        for (Candidate& k : rest) k.rewrite = k.text && req.use == HostUse::Rewrite;
     } else if (req.use == HostUse::Rule) {
         try {
             take = pick_faster(rest, work->files, threads);
@@ -976,22 +1251,37 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
         rest.erase(rest.begin(), rest.begin() + std::ptrdiff_t(take));
         work->looks = looks_of(rest);
     }
-    if (taken.empty() && work->looks.empty()) return plan;
-    plan.taken = !taken.empty();
 
     // their places past the end of each file, in file and column order, so that the chunks of a row group
     // are one range
     std::sort(taken.begin(), taken.end(), [](const Candidate& a, const Candidate& b) { return a.id < b.id; });
+    std::vector<Chunk> made;
+    for (const Candidate& k : taken) {
+        const auto& m = k.chunk->meta_data;
+        made.push_back(chunk_of(k));
+        // (The new headers can be a few bytes longer than the old ones.)
+        made.back().vlen = size_t(m.total_uncompressed_size) + 4096 + size_t(m.total_uncompressed_size) / 256;
+    }
+    each_index(threads, taken.size(), [&](size_t k) {
+        if (!taken[k].rewrite) return;
+        Reader reader;
+        try {
+            taken[k].rewrite = rewrite(made[k], taken[k].optional, reader);
+        } catch (const PageError& e) {
+            throw HostPagesError{made[k].file->path, e.why, false};
+        }
+    });
     std::vector<size_t> end(sources.size());
     for (size_t i = 0; i < end.size(); ++i) end[i] = (work->files[i].size + 63) & ~size_t(63);
     double cost = 0;
     Reader reader;
-    for (const Candidate& k : taken) {
+    for (size_t i = 0; i < taken.size(); ++i) {
+        const Candidate& k = taken[i];
         auto& m = k.chunk->meta_data;
-        Chunk c = chunk_of(k);
-        // The new headers can be a few bytes longer than the old ones. (The exact size of a chunk that has to
-        // come this way, as nothing else can read it when the footer is a little off.)
-        c.vlen = size_t(m.total_uncompressed_size) + 4096 + size_t(m.total_uncompressed_size) / 256;
+        Chunk& c = made[i];
+        if (!c.text && !can_decode(c.codec)) continue;  // (text that stays as it is, and is no work)
+        // (The exact size of a chunk that has to come this way, as nothing else can read it when the footer is a
+        // little off.)
         if (c.needed) {
             try {
                 c.vlen = pages_of(c, reader).second;
@@ -1002,20 +1292,28 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
         c.vlen = (c.vlen + 7) & ~size_t(7);
         c.vat = end[k.id.file];
         end[k.id.file] += c.vlen;
-        cost += 0.3 * double(m.total_compressed_size) / 1e6 + 4 * host_cost(m, 1);
+        cost += 0.3 * double(m.total_compressed_size) / 1e6 + 4 * (host_cost(m, 1) + (c.text ? kTextMB * double(c.vlen) / 1e6 + kTextString * double(c.values) : 0));
 
-        m.data_page_offset = int64_t(c.vat) + (m.data_page_offset - int64_t(c.at));
-        if (m.dictionary_page_offset != 0) m.dictionary_page_offset = int64_t(c.vat);
+        m.data_page_offset = int64_t(c.vat) + (c.text ? 0 : m.data_page_offset - int64_t(c.at));
+        if (m.dictionary_page_offset != 0) m.dictionary_page_offset = c.text ? 0 : int64_t(c.vat);
+        if (c.text) {
+            using cudf::io::parquet::Encoding;
+            m.encodings = {Encoding::RLE, Encoding::PLAIN, Encoding::DELTA_LENGTH_BYTE_ARRAY};
+            m.encoding_stats.reset();
+            m.total_uncompressed_size = int64_t(c.vlen);
+        }
         m.total_compressed_size = int64_t(c.vlen);
         m.codec = Compression::UNCOMPRESSED;
         work->chunks.push_back(std::move(c));
     }
+    if (work->chunks.empty() && work->looks.empty()) return plan;
+    plan.taken = !work->chunks.empty();
     // a thread for every 0.7 ms of work: starting one costs about 0.05 ms, and a CUDA call from it more
-    work->threads = req.use == HostUse::All ? threads : std::min(threads, 1 + int(std::min(cost / 0.7, 64.0)));
+    work->threads = req.use == HostUse::All || req.use == HostUse::Rewrite ? threads : std::min(threads, 1 + int(std::min(cost / 0.7, 64.0)));
     work->read_ahead();
 
     // the page index gives the pages' places in the real file
-    if (!taken.empty()) for (auto& md : metas) {
+    if (plan.taken) for (auto& md : metas) {
         for (auto& rg : md.row_groups) {
             for (auto& cc : rg.columns) {
                 cc.offset_index.reset();
@@ -1037,7 +1335,7 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     return plan;
 }
 
-int parquet_host_chunks(const HostPlan& plan) { return plan.work ? plan.work->done : 0; }
+HostDone parquet_host_done(const HostPlan& plan) { return plan.work ? plan.work->done : HostDone{}; }
 
 HostSimulate parquet_host_simulate(HostSimulate what) {
     parquet_host_release();

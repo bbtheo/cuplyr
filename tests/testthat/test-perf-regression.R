@@ -687,6 +687,26 @@ test_that("perf: parquet_read_duckdb", {
   }, calibration = "kernel")
 })
 
+# An eager read of text that is different in every row, as DuckDB writes it: one page of 122,880
+# strings per row group, which the host rewrites into small ones (#411).
+test_that("perf: parquet_read_text", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  skip_if_not_installed("duckdb")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  DBI::dbExecute(con, sprintf("
+    COPY (SELECT 'user_' || lpad((hash(i) %% 100000000)::VARCHAR, 8, '0') || '_' || i AS u FROM range(1000000) r(i))
+    TO '%s' (FORMAT parquet)", path))
+  expect_identical(dim(read_parquet_gpu(path, lazy = FALSE)), c(1000000L, 1L))
+  expect_gt(parquet_last_read()$host_text, 0L)
+
+  expect_no_perf_regression("parquet_read_text", function() {
+    read_parquet_gpu(path, lazy = FALSE)
+  }, calibration = "kernel")
+})
+
 # The whole read: the header and the type guess (one parse of the file as text), the
 # typed read, the conversions to the types readr gives, and collect().
 test_that("perf: csv_read", {

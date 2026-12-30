@@ -150,7 +150,8 @@ test_that("a footer that makes no sense gives what libcudf alone gives, on every
           want <- fd_read(f, "rule", 0)
           if (!is.data.frame(want)) {
             refused <- refused + 1L
-            expect_identical(want$class, "cuplyr_error_parquet_invalid", info = paste(name, field, value))
+            # (libcudf 26.02 asks for the memory of a size past the file)
+            expect_true(want$class %in% c("cuplyr_error_parquet_invalid", "cuplyr_error_gpu_oom"), info = paste(name, field, value))
           }
           for (mode in c("rule", "all", "rewrite")) {
             expect_identical(fd_read(f, mode, 4), want, info = paste(name, at[2], field, value, mode))
@@ -172,14 +173,48 @@ test_that("one bit of a dictionary's offset is a clean error, eager and lazy", {
   b[47477L] <- as.raw(0x09)  # 4 becomes -5
   f <- withr::local_tempfile(fileext = ".parquet")
   writeBin(b, f)
+  want <- fd_read(f, "rule", 0)
   for (mode in c("rule", "all", "rewrite")) {
     for (lazy in c(FALSE, TRUE)) {
       got <- fd_read(f, mode, 4, lazy)
       expect_identical(got$class, "cuplyr_error_parquet_invalid", info = paste(mode, lazy))
-      expect_match(got$message, "offset must be non-negative", fixed = TRUE)
+      expect_identical(got, want)
     }
   }
   expect_identical(collect(tbl_gpu(data.frame(a = 1:3)))$a, 1:3)
+})
+
+test_that("a text page's header that makes no sense gives what libcudf alone gives", {
+  skip_if_no_gpu()
+  f <- withr::local_tempfile(fileext = ".parquet")
+  for (name in c("arrow_layout_snappy", "arrow_layout_none", "arrow_layout_zstd_v2")) {
+    b <- readBin(pq_fixture(paste0(name, ".parquet")), "raw", 1e6)
+    # the first data page of `s`: its indices follow the dictionary that was given up
+    at <- fd_varint(b, fd_places(b, 1, 4)[["data_page_offset"]][["from"]])[1] / 2 + 1
+    page <- fd_struct(b, at)$fields
+    v2 <- !is.null(page[["8"]])
+    sub <- fd_struct(b, page[[if (v2) "8" else "5"]][["from"]])$fields
+    # an encoding there is none of; and for version 2 other numbers of nulls and rows than the page has
+    # (the levels' encodings are left out: libcudf alone breaks the GPU on them)
+    changes <- c(list(c(if (v2) 4 else 2, 1), c(if (v2) 4 else 2, 50), c(if (v2) 4 else 2, -1)),
+                 if (v2) list(c(2, 100), c(2, 500), c(3, 100), c(3, 500)))
+    values <- 0L
+    for (change in changes) {
+      place <- sub[[as.character(change[1])]]
+      new <- fd_number(change[2])
+      stopifnot(length(new) == place[["to"]] - place[["from"]])
+      bad <- b
+      bad[seq(place[["from"]], length.out = length(new))] <- new
+      writeBin(bad, f)
+      want <- fd_read(f, "rule", 0)
+      values <- values + is.data.frame(want)
+      for (mode in c("rule", "all", "rewrite")) {
+        expect_identical(fd_read(f, mode, 4), want, info = paste(name, change[1], change[2], mode))
+      }
+    }
+    # libcudf doesn't need the number of nulls, so such a file has its values
+    expect_identical(values, if (v2) 2L else 0L)
+  }
 })
 
 test_that("a page of several members in a file with such a footer is an error, never half its values", {

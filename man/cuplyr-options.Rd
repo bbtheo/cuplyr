@@ -67,8 +67,9 @@ resource keeps before returning memory to the driver, 0 or more. Unset
 Parquet files without projection and predicate pushdown. See
 \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.parquet_host_threads}: the most CPU threads that decompress the
-pages of a Parquet file where that is faster than on the GPU, a whole
-number from 0 (leave it to the GPU) to 16. The default is 4. See
+pages of a Parquet file, or rewrite its text, where that is faster than
+on the GPU, a whole number from 0 (leave it to the GPU) to 16. The default
+is 4. See
 \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.roll_median} (\code{CUPLYR_ROLL_MEDIAN}): \code{"exact"} (the default) or
 \code{"frollmedian"}, the engine of \code{\link[=roll_median]{roll_median()}}.

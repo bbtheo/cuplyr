@@ -70,7 +70,7 @@ test_that("without an open file, pinned memory or threads of its own the host ro
   write_parquet_gpu(tbl_gpu(as.data.frame(df)), big, compression = "zstd")
   for (what in c("open", "pinned", "threads")) {
     hl_simulate(what)
-    for (mode in c("rule", "all")) {
+    for (mode in c("rule", "all", "rewrite")) {
       for (threads in c(4, 0)) {
         for (i in seq_along(files)) {
           expect_identical(hl_read(hl_file(files[i]), mode, threads), want[[i]], info = paste(what, mode, threads, files[i]))
@@ -89,6 +89,7 @@ test_that("the pinned memory is bounded, is given back and comes again", {
   f <- hl_file("arrow_layout_snappy")
   want <- hl_read(f, "all")
   expect_gt(gpu_parquet_host_pinned(FALSE), 0)
+  invisible(hl_read(hl_copies("arrow_layout_gzip_v2", 20), "rewrite"))
   # two slots of 1.25 MB per thread, and eight for the ranges that are looked at
   invisible(hl_read(hl_copies("arrow_layout_gzip_v2", 20), "all"))
   invisible(hl_read(hl_copies("arrow_layout_gzip_v2", 20)))
@@ -106,7 +107,7 @@ test_that("a file that isn't in the page cache reads the same", {
   df <- list(x = sqrt(1:300000), s = paste0("s", 1:300000 %% 1000L))
   for (codec in c("snappy", "zstd")) {
     write_parquet_gpu(tbl_gpu(as.data.frame(df)), out, compression = codec)
-    for (mode in c("rule", "all")) {
+    for (mode in c("rule", "all", "rewrite")) {
       for (threads in c(4, 0)) {
         # (written out and dropped from the page cache, where the file system has one)
         system2("dd", c(paste0("of=", out), "oflag=nocache", "conv=notrunc,fdatasync", "count=0", "status=none"),

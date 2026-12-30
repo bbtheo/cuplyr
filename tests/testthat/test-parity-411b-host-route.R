@@ -35,9 +35,9 @@ test_that("the rule sends large pages to the host and leaves small ones on the G
     expect_identical(hr_read(f, columns = "k"), list(data = want["k"], chunks = 1L), info = z)
     expect_identical(hr_read(f, threads = 0), list(data = want, chunks = 0L), info = z)
   }
-  # text of long matches is cheap for the GPU to decompress
+  # much text in small pages: cheap for the GPU to decompress, and much work to rewrite
   f <- withr::local_tempfile(fileext = ".parquet")
-  write_parquet_gpu(tbl_gpu(data.frame(s = sprintf("a note about the order %d of the customer with the number %d", 1:200000, 1:200000 %% 977L))), f)
+  write_parquet_gpu(tbl_gpu(data.frame(s = sprintf("a note about the order %d of the customer with the number %d", 1:700000, 1:700000 %% 977L))), f)
   expect_identical(hr_read(f)$chunks, 0L)
   expect_identical(hr_read(f, "all")$chunks, 1L)
 })

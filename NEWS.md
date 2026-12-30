@@ -558,6 +558,14 @@
   hold are no longer used with libcudf 26.10: sizes moved from one page to
   another gave wrong strings (#411).
 
+* `read_parquet_gpu()` reads long or mostly different text 2 to 8 times faster from
+  files with one large page of it, or with the large dictionary that arrow starts
+  and gives up. A GPU goes through the strings of a page one after the other, so
+  the same CPU threads rewrite such a column into smaller pages without a
+  dictionary on its way to the GPU. On an RTX 5070 1e6 different names of a DuckDB
+  file read in about 7 ms instead of 25, and from a file laid out as arrow's in 7
+  instead of 17 (#411).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
