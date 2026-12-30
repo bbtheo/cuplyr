@@ -17,8 +17,9 @@
 # From the row threshold on, a leading key keeps the string sort when more than half of
 # its rows are NA or "", or when too many of its other values are distinct (the share
 # allowed grows with the rows). The length of the text sets no limit (a maintainers'
-# decision: long text that repeats gains the most), and a placeholder such as "-" is a
-# value like any other.
+# decision: long text that repeats gains the most). A key that is mostly a placeholder such
+# as "-" keeps the string sort when its other values are distinct, and so do short codes
+# with many NA on tables of fewer than 300,000 rows (both maintainers' decisions).
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -124,7 +125,7 @@ test_that("the row threshold: 9,999 rows sort the text, 10,000 rank it", {
   at <- t409_frame(10000L, seed = 4)
   expect_equal(p16_both(below, function(x) arrange(x, g, h), "text_rank"), c(eager = 0, lazy = 0))
   expect_equal(p16_both(at, function(x) arrange(x, g, h), "text_rank"), c(eager = 1, lazy = 1))
-  expect_equal(p16_both(at, function(x) arrange(x, desc(h), g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(at, function(x) arrange(x, desc(g), h), "text_rank"), c(eager = 1, lazy = 1))
 })
 
 test_that("tables of 1,000 rows are never ranked", {
@@ -316,39 +317,69 @@ test_that("text that is mostly empty strings is not ranked", {
   expect_equal(p16_both(mixed, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
 })
 
-test_that("text that is mostly a short placeholder keeps dplyr's order", {
+test_that("a short placeholder in most rows does not get distinct text ranked", {
   skip_if_no_gpu()
   t409_defaults()
-  # `share` of the rows hold `word`; of the others a share `distinct` is distinct text
-  placeholder <- function(word, share, distinct) {
+  # `share` of the rows hold `word`; of the others a share `distinct` is distinct text, a
+  # number after `start`
+  placeholder <- function(word, share, distinct, start = "customer-account-") {
     withr::local_seed(4097)
     n <- 20000L
     filled <- sample.int(n, round(n * (1 - share)))
-    pool <- sprintf("customer-account-%08d", sample.int(1e8, round(length(filled) * distinct)))
+    pool <- sprintf("%s%08d", start, sample.int(1e8, round(length(filled) * distinct)))
     g <- rep(word, n)
     g[filled] <- sample(c(pool, sample(pool, length(filled) - length(pool), TRUE)))
     tibble::tibble(i = seq_len(n), g = g)
   }
   number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
-  for (word in c("-", "none")) {
-    # few of all values are distinct only because the placeholder repeats; whether such a
-    # key is ranked is a question of speed left open (a rule that refused it cost other keys
-    # more than it saved)
-    d <- placeholder(word, 0.95, 1)
-    expect_same_as_dplyr(d, function(x) arrange(x, g))
-    expect_same_as_dplyr_lazy(d, function(x) arrange(x, desc(g), i))
-    expect_same_as_dplyr(d, number)
-    # when the other values repeat as well, a rank pays
-    d <- placeholder(word, 0.6, 0.02)
-    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1), info = word)
-    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1), info = word)
-    t409_ranked(p16_both(d, number, "text_rank"))
+  expect_hits <- function(d, hits, what) {
+    want <- c(eager = hits, lazy = hits)
+    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), want, info = what)
+    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), want, info = what)
+    expect_equal(p16_both(d, number, "text_rank"), want, info = what)
   }
-  # short codes only: no longer text to judge them by
+  url <- "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item="
+  for (word in c("-", "none")) {
+    # few of all values are distinct only because the placeholder repeats
+    expect_hits(placeholder(word, 0.95, 1), 0, word)
+    expect_hits(placeholder(word, 0.95, 1, url), 0, paste(word, "url"))
+    # when the other values repeat as well, a rank pays
+    expect_hits(placeholder(word, 0.6, 0.02), 1, paste(word, "repeats"))
+  }
+  # short codes, alone and with a few longer values that repeat
   withr::local_seed(4098)
   codes <- tibble::tibble(i = 1:20000, g = sample(c("-", "none", sprintf("%04d", 1:400)), 20000L, TRUE))
-  expect_equal(p16_both(codes, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
-  t409_ranked(p16_both(codes, number, "text_rank"))
+  expect_hits(codes, 1, "codes")
+  codes$g[sample.int(20000L, 200L)] <- sprintf("customer-account-%08d", rep(1:5, 40L))
+  expect_hits(codes, 1, "codes and longer values")
+})
+
+test_that("short codes with many NA are ranked on large tables only", {
+  skip_if_no_gpu()
+  t409_defaults()
+  codes <- function(n, na) {
+    withr::local_seed(4099)
+    g <- sample(sprintf("%04d", 1:500), n, TRUE)
+    g[sample.int(n, round(n * na))] <- NA
+    tibble::tibble(i = seq_len(n), g = g)
+  }
+  number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
+  expect_hits <- function(d, hits, what) {
+    want <- c(eager = hits, lazy = hits)
+    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), want, info = what)
+    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), want, info = what)
+    expect_equal(p16_both(d, number, "text_rank"), want, info = what)
+  }
+  expect_hits(codes(20000L, 0), 1, "no NA")
+  expect_hits(codes(20000L, 0.45), 0, "45 % NA")
+  expect_hits(codes(320000L, 0.45), 1, "45 % NA, 320,000 rows")
+  # longer text with as many NA is ranked at any size
+  d <- codes(20000L, 0.45)
+  d$g <- ifelse(is.na(d$g), NA, paste0("customer-account-", d$g))
+  expect_hits(d, 1, "longer text")
+  # threshold 0 skips the limits
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  expect_equal(p16_both(codes(20000L, 0.45), function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
 })
 
 test_that("long text is ranked like any other: when its values repeat", {
