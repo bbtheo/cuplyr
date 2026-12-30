@@ -783,7 +783,7 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
 
 A lazy `read_parquet_gpu()` or `read_csv_gpu()` is a source node with a `scan` record: format,
 paths, the file's columns (the fingerprint), the columns to read, the pushed predicates.
-`lower_scan()` probes the files again and fails if they changed since the call.
+`lower_scan()` checks the files again (`scan_check_files()`) and fails if they changed since the call.
 
 - The optimizer narrows `scan$columns` to what the plan reads (`scan_project()`).
 - Printing a projection of a scan reads the first rows only, and only when the row groups that
@@ -791,8 +791,56 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
 
 ### Parquet
 
-- **Opening runs the reader.** Every `read_parquet_gpu()` call, lazy or not, runs libcudf's reader
-  once for 0 rows.
+- **Opening walks the footer; it does not run the reader.** `parquet_open_footer()`
+  (`parquet_footer.cpp`) reads each file's footer with one or two `pread`s and walks the thrift bytes
+  once: names, the types libcudf's reader gives, rows, row groups, the key-values R reads
+  (`ARROW:schema`, `cuplyr.*`), the statistics verdict and where the page index lies. Every length
+  is bounded by the file size and the bytes left, counts by the bytes left, nesting is capped, and
+  it never throws; it keeps only the key-values R reads and takes no footer above 64 MB (`known = false`,
+  libcudf parses it). `known = false` for anything it has no rule for (nested columns, durations,
+  unknown annotations or wire types, row counts that disagree, a page index in an odd place): that
+  file goes to `gpu_parquet_probe()`, libcudf's metadata read plus a 0-row read, as does every
+  file when `parquet_footer_walk(FALSE)` (the tests' oracle). Many files are walked on up to 8
+  threads (plain C++ only, never more than the cores, one per 4 files). Files that give the same
+  answer are compared once in R (`which`); the answers are looked up by a hash, so files that all
+  differ (pandas puts the row count in `ARROW:schema`) are not compared with each other.
+  `scan_check_files()` walks the footers again at each run, compares fingerprints and gives the
+  read the statistics verdict of those fresh footers (an eager read has the open's, a moment old);
+  the footers are not kept between calls.
+- **One libcudf parse per read.** Opening walks each footer once; `gpu_parquet_read()` hands libcudf
+  one parse of the footers (`read_parquet_footers()`)
+  and reads with `read_parquet(sources, metadata, options)`; the returned names and types are
+  checked against the scan's. libcudf reads a file with text columns from its first column index on,
+  and a file with an offset index but no statistics has none, so it would copy the whole file to
+  host memory per parse. `FooterSource` hands it the page index alone for that one read. Before
+  the read, `check_page_index()` holds the page index of every column chunk to its footer entry:
+  the data pages one after the other to the chunk's end, rows ascending from 0 so that each page
+  holds rows and the last ends within the row group, the byte sizes, null counts and histograms
+  (a level per page) as long as the pages, no null count above its page's rows. libcudf goes by the
+  index unchecked, and one whose pages don't fit their column chunk breaks the GPU, or ends R: its
+  `column_info_for_row_group()` goes over the chunks of ALL columns on the host, those that aren't
+  read too, by page number. So a bad index of a column that is read (a pushed filter's included) is
+  `cuplyr_error_parquet_invalid` at the read (the open succeeds, since the walk does not read the
+  index), and a bad one of any other column is dropped from the metadata libcudf gets.
+  Two things that a valid file can have are dropped whether the column is read or not: the index of
+  a chunk without pages in a row group without rows (libcudf takes the first page of the empty
+  list), and the text sizes per page (`unencoded_byte_array_data_bytes`) unless none is negative
+  and they add up to the chunk's total in the footer's `size_statistics`, because libcudf sizes its
+  text buffer by them. Without them 26.10 works the sizes of those pages out itself and 26.02 goes
+  by the page headers for the whole read; a file with sizes but no total pays for that. Sizes moved
+  between pages under the right total are not seen.
+  `null_pages`, `min_values` and `max_values` are not checked: only libcudf's experimental hybrid
+  scan reads them. That is so in 26.02 and 26.10; look again when libcudf changes.
+- **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
+  statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
+  type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are
+  consistent and the walk did not mark the column's statistics untrusted (`stats_bad` of the
+  footers as they are at the run). The other short columns are concatenated and reduced
+  once. A file with a false minimum AND INT_MIN stored as a value keeps it as a number; pushdown
+  trusts the same statistics.
+- `parquet_footer_counts()` counts walks (open and check; not the walk that finds a page index),
+  libcudf footer parses, 0-row reads, INT_MIN reductions
+  and page-index-only handovers (for tests).
 - The schema holds mapped types only (`parquet_type_map()`), so no verb sees a type the file
   introduced. An INT_MIN or INT64_MIN in a file is nulled at read: it is R's `NA`.
 - libcudf compares the schemas of several files element by element, annotations included, so files

@@ -27,6 +27,12 @@
 // There is no rule on NaN, string or boolean bounds: such columns are never pushed,
 // and neither is a nested one, which is ignored.
 //
+// The same walk also gives what a read needs of the footer (facts(): names, the types libcudf's
+// reader gives, rows, row groups, key-values, the page index's place), so opening a file takes
+// one walk and no libcudf call. It claims a file only when every rule it has applies; anything
+// else (nested columns, an annotation or wire type it has no rule for, row counts that
+// disagree) leaves `known` false and libcudf decides. It never reads the page index itself.
+//
 // Statistics that are consistent but false can't be seen from the footer: a bound that
 // isn't the chunk's real min or max, or a null count equal to num_values on a chunk that
 // has no bounds but does hold values.
@@ -34,10 +40,18 @@
 #include "parquet_footer.hpp"
 
 #include <Rcpp.h>
+#include "arrow_schema.hpp"
 #include "io_common.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -48,6 +62,8 @@ struct Bad {};  // any malformed byte: unwinds to parquet_footer_verdict()
 
 constexpr int kMaxDepth = 32;
 constexpr size_t kMaxSchema = size_t(1) << 20;  // elements; far past any real table
+constexpr size_t kMaxPath = 1024;                // a chunk's path_in_schema: nesting levels
+constexpr int64_t kMaxRows = int64_t(1) << 56;   // rows of a file the walk answers for
 
 // thrift compact wire types
 enum : int { T_TRUE = 1, T_FALSE = 2, T_I8 = 3, T_I16 = 4, T_I32 = 5, T_I64 = 6,
@@ -57,6 +73,9 @@ struct Reader {
     const uint8_t* p;
     size_t n;
     size_t pos = 0;
+    // false once something was skipped that libcudf's parse skips by another rule: it takes a
+    // map and the booleans of a list for no bytes, and gives up at a depth of 10
+    bool skips_alike = true;
 
     size_t left() const { return n - pos; }
     uint8_t u8() {
@@ -156,6 +175,7 @@ struct Reader {
     // A value inside a list or map: a bool takes a byte there.
     void skip_element(int type, int depth) {
         if (type == T_TRUE || type == T_FALSE) {
+            skips_alike = false;
             u8();
         } else {
             skip(type, depth);
@@ -164,6 +184,7 @@ struct Reader {
 
     void skip(int type, int depth) {
         if (depth > kMaxDepth) throw Bad{};
+        if (type == T_MAP || depth > 9) skips_alike = false;
         switch (type) {
         case T_TRUE:
         case T_FALSE:
@@ -220,9 +241,80 @@ struct Elem {
     int32_t type = -1;        // physical type; absent for a group
     int32_t type_length = 0;
     int32_t num_children = 0;
+    int32_t repetition = 0;   // REQUIRED 0, OPTIONAL 1, REPEATED 2
+    int32_t converted = -1;   // ConvertedType; -1: none
+    int logical = 0;          // the LogicalType member's id; 0: none, -1: several or an unknown one
+    int unit = 0;             // its time unit: MILLIS 1, MICROS 2, NANOS 3
+    int bits = 0;             // INTEGER: the width ...
+    bool is_signed = false;   // ... and the sign
     std::string name;
     unsigned needs = 0;       // what its annotations ask of the physical type
 };
+
+// The libcudf type its reader gives a flat column (`to_type_id()` in libcudf's
+// reader_impl_helpers.cpp, the same in 26.02 and 26.10), or nullptr for anything not
+// listed here: then libcudf is asked. An annotation of the new kind wins over a
+// ConvertedType. `plain_i64` is set for an INT64 with no annotation, which is a
+// duration when ARROW:schema says so.
+const char* leaf_type(const Elem& e, bool& plain_i64) {
+    if (e.num_children != 0 || e.repetition < 0 || e.repetition > 1 || e.logical < 0) return nullptr;
+    enum { NONE, STR, DEC, DATE, TS, INT } kind = NONE;
+    int unit = e.unit, bits = e.bits;
+    bool sgn = e.is_signed;
+    if (e.logical != 0) {
+        switch (e.logical) {
+        case 1: kind = STR; break;
+        case 5: kind = DEC; break;
+        case 6: kind = DATE; break;
+        case 8: kind = TS; break;
+        case 10: kind = INT; break;
+        default: return nullptr;
+        }
+    } else if (e.converted != -1) {
+        switch (e.converted) {
+        case 0: kind = STR; break;
+        case 5: kind = DEC; break;
+        case 6: kind = DATE; break;
+        case 9: kind = TS; unit = 1; break;
+        case 10: kind = TS; unit = 2; break;
+        case 11: case 12: case 13: case 14: kind = INT; bits = 8 << (e.converted - 11); sgn = false; break;
+        case 15: case 16: case 17: case 18: kind = INT; bits = 8 << (e.converted - 15); sgn = true; break;
+        default: return nullptr;
+        }
+    }
+    switch (e.type) {
+    case 0: return kind == NONE ? "BOOL8" : nullptr;
+    case 1:
+        if (kind == NONE) return "INT32";
+        if (kind == DATE) return "TIMESTAMP_DAYS";
+        if (kind == DEC) return "DECIMAL32";
+        if (kind == INT && bits == 8) return sgn ? "INT8" : "UINT8";
+        if (kind == INT && bits == 16) return sgn ? "INT16" : "UINT16";
+        if (kind == INT && bits == 32) return sgn ? "INT32" : "UINT32";
+        return nullptr;
+    case 2:
+        if (kind == NONE) {
+            plain_i64 = true;
+            return "INT64";
+        }
+        if (kind == DEC) return "DECIMAL64";
+        if (kind == INT && bits == 64) return sgn ? "INT64" : "UINT64";
+        if (kind == TS && unit == 1) return "TIMESTAMP_MILLISECONDS";
+        if (kind == TS && unit == 2) return "TIMESTAMP_MICROSECONDS";
+        if (kind == TS && unit == 3) return "TIMESTAMP_NANOSECONDS";
+        return nullptr;
+    case 3: return kind == NONE ? "TIMESTAMP_NANOSECONDS" : nullptr;
+    case 4: return kind == NONE ? "FLOAT32" : nullptr;
+    case 5: return kind == NONE ? "FLOAT64" : nullptr;
+    case 6: return kind == NONE || kind == STR ? "STRING" : nullptr;
+    case 7:
+        if (kind == DEC && e.type_length > 0 && e.type_length <= 16) {
+            return e.type_length <= 4 ? "DECIMAL32" : e.type_length <= 8 ? "DECIMAL64" : "DECIMAL128";
+        }
+        return nullptr;
+    default: return nullptr;
+    }
+}
 
 // A ConvertedType that libcudf reads as an integer, date, time or timestamp
 // column: the physical type it is stored in, as the format gives it.
@@ -283,6 +375,43 @@ class Footer {
 public:
     Footer(const uint8_t* buf, size_t n) : r_{buf, n} {}
 
+    // What the footer says of the table, for a file whose flat columns all have a type
+    // leaf_type() knows; else `known` is false and libcudf has to be asked. Call after run().
+    void facts(FooterInfo& out, uint64_t file_size) {
+        out.known = false;
+        if (!sure_ || !r_.skips_alike || !out.verdict.parsed || !num_rows_seen_ || leaf_elem_.empty()) return;
+        if (num_rows_ < 0 || rg_rows_ != num_rows_ || !index_fits(file_size)) return;
+        bool plain_i64 = false;
+        for (size_t i = 0; i < leaf_elem_.size(); ++i) {
+            const char* t = leaf_top_[i] >= 0 ? leaf_type(elems_[leaf_elem_[i]], plain_i64) : nullptr;
+            if (t == nullptr) return;
+            out.names.push_back(elems_[leaf_elem_[i]].name);
+            out.types.emplace_back(t);
+        }
+        bool arrow_seen = false;
+        std::unordered_set<std::string> have;  // the keys kept so far
+        for (auto& kv : kv_) {
+            const bool arrow = kv.first == "ARROW:schema";
+            arrow_seen = arrow_seen || arrow;
+            if (!arrow && kv.first.rfind("cuplyr.", 0) != 0) continue;
+            if (has_nul(kv.first)) return;
+            if (!have.insert(kv.first).second) return;  // (given twice)
+            if (arrow) {
+                if (plain_i64 && !arrow_schema_has_no_duration(kv.second)) return;
+                if (kv.second.empty() || !all_base64(kv.second)) continue;
+            }
+            out.kv.push_back(std::move(kv));
+        }
+        // (gpu_parquet_probe() searches the bytes for the key; found anywhere else, it decides)
+        if (!arrow_seen && ::memmem(r_.p, r_.n, "ARROW:schema", 12) != nullptr) return;
+        out.nrow = static_cast<double>(num_rows_);
+        out.row_groups = static_cast<int>(row_groups_);
+        out.index_from = std::min(index_[0].from, index_[1].from);
+        out.index_to = std::max(index_[0].to, index_[1].to);
+        if (out.index_to == 0) out.index_from = 0;
+        out.known = true;
+    }
+
     FooterVerdict run() {
         FooterVerdict out;
         try {
@@ -308,6 +437,60 @@ private:
     bool schema_seen_ = false, orders_seen_ = false;
     std::vector<char> order_ok_;
     std::vector<std::pair<const uint8_t*, size_t>> path_;  // the chunk being read's path_in_schema
+    // For facts(). `sure_` turns false at anything libcudf's own parse would refuse or
+    // read otherwise and the verdict does not care about.
+    bool sure_ = true, num_rows_seen_ = false;
+    int64_t num_rows_ = 0, rg_rows_ = 0;
+    uint64_t row_groups_ = 0;
+    int64_t last_data_page_ = 0;
+    // The offset indexes and the column indexes of the chunks, each kind in one piece.
+    struct Index { uint64_t from = UINT64_MAX, to = 0; bool packed = true; } index_[2];
+
+    // libcudf parses the page index of a file with strings when it opens it, from where the
+    // footer says it is and without a check. Is it where writers put it: after the pages, the
+    // column indexes of all chunks in order, then the offset indexes, then the footer, with no
+    // gap? (Else libcudf is asked, which may refuse the file.)
+    bool index_fits(uint64_t file_size) const {
+        bool strings = false;
+        for (const Elem& e : elems_) strings = strings || (e.num_children == 0 && e.type == 6);
+        const Index &oi = index_[0], &ci = index_[1];
+        if (!strings || (oi.to == 0 && ci.to == 0)) return true;
+        return oi.packed && ci.packed && std::max(oi.to, ci.to) + r_.n + 8 == file_size &&
+               (oi.to == 0 || ci.to == 0 || ci.to == oi.from) &&
+               std::min(oi.from, ci.from) > static_cast<uint64_t>(last_data_page_);
+    }
+    std::vector<std::pair<std::string, std::string>> kv_;
+
+    // A field this pass skips must still have the wire type the format gives it.
+    bool skip_as(int got, int want) {
+        if (got != want) sure_ = false;
+        return false;
+    }
+    bool skip_bool(int got) {
+        if (got != T_TRUE && got != T_FALSE) sure_ = false;
+        return false;
+    }
+    // The same for a list of plain values, or of structs whose fields `f(id, type)` checks.
+    bool skip_values(int type, int want, int depth) {
+        if (type != T_LIST) return skip_as(type, T_LIST);
+        int et;
+        const size_t n = r_.list_header(et);
+        if (et != want) sure_ = false;
+        for (size_t i = 0; i < n; ++i) r_.skip_element(et, depth);
+        return true;
+    }
+    template <class F>
+    bool skip_structs(int type, int depth, F&& f) {
+        if (type != T_LIST) return skip_as(type, T_LIST);
+        int et;
+        const size_t n = r_.list_header(et);
+        if (et != T_STRUCT) sure_ = false;
+        for (size_t i = 0; i < n; ++i) {
+            if (et == T_STRUCT) r_.fields(depth, f);
+            else r_.skip_element(et, depth);
+        }
+        return true;
+    }
 
     void parse() {
         r_.fields(0, [&](int id, int type) {
@@ -325,6 +508,17 @@ private:
                 r_.need_type(type, T_LIST);
                 read_column_orders();
                 return true;
+            case 1: return skip_as(type, T_I32);
+            case 3:
+                if (type != T_I64) return skip_as(type, T_I64);
+                num_rows_ = r_.i64(type);
+                num_rows_seen_ = true;
+                return true;
+            case 5:
+                if (type != T_LIST) return skip_as(type, T_LIST);
+                read_key_values();
+                return true;
+            case 6: return skip_as(type, T_BINARY);
             default:
                 return false;
             }
@@ -333,6 +527,38 @@ private:
         if (orders_seen_ && order_ok_.size() != leaf_elem_.size()) throw Bad{};
         for (size_t i = 0; i < order_ok_.size(); ++i) {
             if (!order_ok_[i]) leaf_bad_[i] = 1;
+        }
+    }
+
+    // Only the key-values R reads are kept (ARROW:schema and cuplyr.*): a footer may hold
+    // millions of others, and each copy would cost memory the file's size doesn't pay for.
+    static bool wanted_key(const uint8_t* k, size_t n) {
+        return n >= 7 && (std::memcmp(k, "cuplyr.", 7) == 0 ||
+                          (n == 12 && std::memcmp(k, "ARROW:schema", 12) == 0));
+    }
+
+    void read_key_values() {
+        int et;
+        const size_t size = r_.list_header(et);
+        if (et != T_STRUCT) {
+            sure_ = false;
+            for (size_t i = 0; i < size; ++i) r_.skip_element(et, 1);
+            return;
+        }
+        for (size_t i = 0; i < size; ++i) {
+            const uint8_t *k = nullptr, *v = nullptr;
+            size_t klen = 0, vlen = 0;
+            r_.fields(1, [&](int id, int type) {
+                if (id != 1 && id != 2) return false;
+                if (type != T_BINARY) return skip_as(type, T_BINARY);
+                if (id == 1) k = r_.binary(klen);
+                else v = r_.binary(vlen);
+                return true;
+            });
+            if (k != nullptr && wanted_key(k, klen)) {
+                kv_.emplace_back(std::string(reinterpret_cast<const char*>(k), klen),
+                                 v != nullptr ? std::string(reinterpret_cast<const char*>(v), vlen) : std::string());
+            }
         }
     }
 
@@ -395,12 +621,18 @@ private:
                 e.num_children = r_.i32(type);
                 if (e.num_children < 0) throw Bad{};
                 return true;
-            case 6:
-                e.needs |= converted_needs(r_.i32(type));
+            case 3:
+                if (type != T_I32) return skip_as(type, T_I32);
+                e.repetition = r_.i32(type);
                 return true;
+            case 6:
+                e.converted = r_.i32(type);
+                e.needs |= converted_needs(e.converted);
+                return true;
+            case 7: case 8: case 9: return skip_as(type, T_I32);
             case 10:
                 r_.need_type(type, T_STRUCT);
-                e.needs |= logical_needs();
+                e.needs |= logical_needs(e);
                 return true;
             default:
                 return false;
@@ -412,9 +644,13 @@ private:
     // A LogicalType (a union; libcudf takes the last member given, so each is
     // checked): what its INTEGER, DATE, TIME or TIMESTAMP member asks of the
     // physical type.
-    unsigned logical_needs() {
+    // Also what leaf_type() reads: the member, its unit, its width and sign.
+    unsigned logical_needs(Elem& e) {
         unsigned needs = 0;
+        e.logical = -1;
+        int members = 0;
         r_.fields(2, [&](int id, int type) {
+            e.logical = ++members == 1 ? id : -1;
             switch (id) {
             case 6:  // DATE
                 r_.need_type(type, T_STRUCT);
@@ -440,22 +676,41 @@ private:
             }
             case 8:  // TIMESTAMP
                 r_.need_type(type, T_STRUCT);
-                r_.skip(T_STRUCT, 2);
+                r_.fields(3, [&](int tid, int ttype) {
+                    if (tid == 1) return skip_bool(ttype);
+                    if (tid != 2) return false;
+                    if (ttype != T_STRUCT) return skip_as(ttype, T_STRUCT);
+                    int units = 0;
+                    r_.fields(4, [&](int uid, int utype) {
+                        e.unit = ++units == 1 ? uid : -1;
+                        return skip_as(utype, T_STRUCT);
+                    });
+                    return true;
+                });
                 needs |= kInt64;
+                return true;
+            case 5:  // DECIMAL: scale, precision
+                if (type != T_STRUCT) return skip_as(type, T_STRUCT);
+                r_.fields(3, [&](int did, int dtype) { return did <= 2 ? skip_as(dtype, T_I32) : false; });
                 return true;
             case 10: {  // INTEGER: bitWidth 8, 16, 32 in INT32, 64 in INT64
                 r_.need_type(type, T_STRUCT);
                 int bits = 0;
                 r_.fields(3, [&](int iid, int itype) {
+                    if (iid == 2) {
+                        e.is_signed = itype == T_TRUE;
+                        return skip_bool(itype);
+                    }
                     if (iid != 1) return false;
                     bits = r_.i8(itype);
                     return true;
                 });
+                e.bits = bits;
                 needs |= (bits == 8 || bits == 16 || bits == 32) ? kInt32 : bits == 64 ? kInt64 : kNoType;
                 return true;
             }
             default:
-                return false;
+                return skip_as(type, T_STRUCT);
             }
         });
         return needs;
@@ -466,8 +721,28 @@ private:
         const size_t size = r_.list_header(et);
         r_.need_type(et, T_STRUCT);
         for (size_t g = 0; g < size; ++g) {
+            bool has_columns = false, has_rows = false;
             r_.fields(1, [&](int id, int type) {
-                if (id != 1) return false;
+                switch (id) {
+                case 1: break;
+                case 2: case 5: case 6: return skip_as(type, T_I64);
+                case 3: {
+                    if (type != T_I64) return skip_as(type, T_I64);
+                    const int64_t n = r_.i64(type);
+                    // (no addition that could overflow: past the limit the answer is "not sure")
+                    if (n < 0 || n > kMaxRows || rg_rows_ > kMaxRows - n) sure_ = false;
+                    else rg_rows_ += n;
+                    has_rows = true;
+                    return true;
+                }
+                case 4:
+                    return skip_structs(type, 2, [&](int sid, int stype) {
+                        return sid == 1 ? skip_as(stype, T_I32) : sid <= 3 ? skip_bool(stype) : false;
+                    });
+                case 7: return skip_as(type, T_I16);
+                default: return false;
+                }
+                has_columns = true;
                 r_.need_type(type, T_LIST);
                 int cet;
                 const size_t ncol = r_.list_header(cet);
@@ -476,7 +751,9 @@ private:
                 for (size_t j = 0; j < ncol; ++j) read_chunk(j);
                 return true;
             });
+            if (!has_columns || !has_rows) sure_ = false;
         }
+        row_groups_ = size;
     }
 
     void read_chunk(size_t leaf) {
@@ -487,8 +764,22 @@ private:
         int64_t null_count = 0;
         Stat st[4];  // max, min, max_value, min_value
         path_.clear();
+        int64_t at[2] = {0, 0}, len[2] = {0, 0};  // the offset index and the column index
         r_.fields(2, [&](int id, int type) {
-            if (id != 3) return false;
+            switch (id) {
+            case 3: break;
+            case 1: return skip_as(type, T_BINARY);
+            case 2: return skip_as(type, T_I64);
+            case 4: case 6:
+                if (type != T_I64) return skip_as(type, T_I64);
+                at[id == 6] = r_.i64(type);
+                return true;
+            case 5: case 7:
+                if (type != T_I32) return skip_as(type, T_I32);
+                len[id == 7] = r_.i32(type);
+                return true;
+            default: return false;
+            }
             r_.need_type(type, T_STRUCT);
             has_meta = true;
             r_.fields(3, [&](int mid, int mtype_wire) {
@@ -501,6 +792,7 @@ private:
                     int pet;
                     const size_t np = r_.list_header(pet);
                     r_.need_type(pet, T_BINARY);
+                    if (np > kMaxPath) throw Bad{};
                     path_.reserve(np);
                     for (size_t k = 0; k < np; ++k) {
                         size_t len;
@@ -514,6 +806,25 @@ private:
                     return true;
                 case 12:
                     break;
+                case 2:
+                    return skip_values(mtype_wire, T_I32, 4);
+                case 4: case 15: return skip_as(mtype_wire, T_I32);
+                case 6: case 7: case 10: case 11: case 14: return skip_as(mtype_wire, T_I64);
+                case 9:
+                    if (mtype_wire != T_I64) return skip_as(mtype_wire, T_I64);
+                    last_data_page_ = std::max(last_data_page_, r_.i64(mtype_wire));
+                    return true;
+                case 13:
+                    return skip_structs(mtype_wire, 4, [&](int pid, int ptype) {
+                        return pid <= 3 ? skip_as(ptype, T_I32) : false;
+                    });
+                case 16:
+                    if (mtype_wire != T_STRUCT) return skip_as(mtype_wire, T_STRUCT);
+                    r_.fields(4, [&](int zid, int ztype) {
+                        if (zid == 1) return skip_as(ztype, T_I64);
+                        return zid <= 3 ? skip_values(ztype, T_I64, 5) : false;
+                    });
+                    return true;
                 default:
                     return false;
                 }
@@ -529,6 +840,8 @@ private:
                         return true;
                     case 5: slot = 2; break;
                     case 6: slot = 3; break;
+                    case 4: return skip_as(swire, T_I64);
+                    case 7: case 8: return skip_bool(swire);
                     default: return false;
                     }
                     r_.need_type(swire, T_BINARY);
@@ -547,6 +860,16 @@ private:
         // libcudf takes the chunk of a column by its path, so a chunk that isn't
         // at its own leaf makes every chunk's statistics belong to a guess
         if (has_meta && !path_is_leaf(leaf, path_)) throw Bad{};
+        if (!has_meta || path_.empty()) sure_ = false;
+        for (int k = 0; k < 2; ++k) {
+            if (at[k] < 0 || len[k] < 0) sure_ = false;
+            if (at[k] <= 0 || len[k] <= 0) continue;
+            Index& x = index_[k];
+            const uint64_t from = static_cast<uint64_t>(at[k]);
+            x.packed = x.packed && (x.to == 0 || x.to == from);
+            x.from = std::min(x.from, from);
+            x.to = std::max(x.to, from + static_cast<uint64_t>(len[k]));
+        }
         if (leaf_top_[leaf] < 0 || leaf_bad_[leaf]) return;  // nested, or already refused
         if (!chunk_ok(elems_[leaf_elem_[leaf]], has_meta, mtype, num_values, has_null_count,
                       null_count, st)) {
@@ -650,6 +973,88 @@ bool read_footer_bytes(const std::string& path, std::string& buf) {
 FooterVerdict parquet_footer_verdict(const uint8_t* buf, size_t n) {
     if (buf == nullptr || n == 0) return FooterVerdict{};
     return Footer(buf, n).run();
+}
+
+FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size) {
+    FooterInfo out;
+    if (buf == nullptr || n == 0) return out;
+    Footer f(buf, n);
+    out.verdict = f.run();
+    try {
+        f.facts(out, file_size);
+    } catch (...) {  // std::bad_alloc
+        out.known = false;
+    }
+    return out;
+}
+
+namespace {
+bool read_at(int fd, char* to, size_t n, uint64_t at) {
+    while (n > 0) {
+        const ssize_t got = ::pread(fd, to, n, static_cast<off_t>(at));
+        if (got <= 0) return false;
+        to += got; n -= static_cast<size_t>(got); at += static_cast<uint64_t>(got);
+    }
+    return true;
+}
+
+// The footer's bytes: from the last 4 KB (which hold the whole footer of a table of few
+// columns and row groups), else a second read of the rest. The length the file gives is
+// held to the file's size and to kMaxWalkedFooter, so nothing larger than either is allocated;
+// a longer footer is left to libcudf.
+bool read_footer_at(int fd, uint64_t size, std::string& buf, size_t& len_out) {
+    const size_t tail = static_cast<size_t>(std::min<uint64_t>(size, 4096));
+    char head[4];
+    buf.assign(tail, '\0');
+    if (!read_at(fd, &buf[0], tail, size - tail) || std::memcmp(&buf[tail - 4], "PAR1", 4) != 0 ||
+        !read_at(fd, head, 4, 0) || std::memcmp(head, "PAR1", 4) != 0) {
+        return false;
+    }
+    const auto* e = reinterpret_cast<const unsigned char*>(&buf[tail - 8]);
+    const uint64_t len = uint64_t(e[0]) | uint64_t(e[1]) << 8 | uint64_t(e[2]) << 16 | uint64_t(e[3]) << 24;
+    if (len == 0 || len > size - 12 || len > kMaxWalkedFooter) return false;
+    len_out = static_cast<size_t>(len);
+    if (len + 8 <= tail) {
+        buf.erase(0, tail - 8 - len_out);  // the footer first, then its 8 closing bytes
+        return true;
+    }
+    const size_t have = tail - 8, miss = len_out - have;
+    std::string all(len_out, '\0');
+    std::memcpy(&all[miss], buf.data(), have);
+    if (!read_at(fd, &all[0], miss, size - 8 - len)) return false;
+    buf.swap(all);
+    return true;
+}
+}  // namespace
+
+ParquetCounts& parquet_counts() {
+    static ParquetCounts c;
+    return c;
+}
+
+FooterInfo parquet_open_footer(const std::string& path) {
+    FooterInfo out;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return out;
+    try {
+        struct stat st;
+        if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            out.regular = true;
+            std::string buf;
+            size_t len = 0;
+            if (st.st_size >= 12 && read_footer_at(fd, static_cast<uint64_t>(st.st_size), buf, len)) {
+                FooterInfo in = parquet_footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len,
+                                                    static_cast<uint64_t>(st.st_size));
+                parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
+                in.regular = true;
+                out = std::move(in);
+            }
+        }
+    } catch (...) {  // (std::bad_alloc: the walk doesn't know this file)
+        out.known = false;
+    }
+    ::close(fd);
+    return out;
 }
 
 }  // namespace cuplyr

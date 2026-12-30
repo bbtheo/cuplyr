@@ -631,6 +631,40 @@ test_that("perf: parquet_read", {
   }, calibration = "transfer")
 })
 
+# An eager read of a wide file (300 integer columns, 1e4 rows): the time is mostly what the
+# reader costs per column, which the footer work and the INT_MIN check of each column used to
+# multiply (#411).
+test_that("perf: parquet_read_wide", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  set.seed(20261229)
+  wide <- as.data.frame(stats::setNames(
+    lapply(1:300, function(i) sample.int(1000L, 1e4L, replace = TRUE)), sprintf("c%03d", 1:300)))
+  write_parquet_gpu(tbl_gpu(wide, lazy = FALSE), path)
+  expect_identical(dim(read_parquet_gpu(path, lazy = FALSE)), c(10000L, 300L))
+
+  expect_no_perf_regression("parquet_read_wide", function() {
+    read_parquet_gpu(path, lazy = FALSE)
+  }, calibration = "kernel")
+})
+
+# An eager read of 50 files of 2e4 rows each, of the columns of perf_big_df: each file's footer
+# is opened and parsed once.
+test_that("perf: parquet_read_files50", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  dir <- withr::local_tempdir()
+  paths <- file.path(dir, sprintf("part%02d.parquet", 1:50))
+  part <- tbl_gpu(perf_big_df[seq_len(2e4), ], lazy = FALSE)
+  for (p in paths) write_parquet_gpu(part, p)
+  expect_identical(dim(read_parquet_gpu(paths, lazy = FALSE)), c(1000000L, 5L))
+
+  expect_no_perf_regression("parquet_read_files50", function() {
+    read_parquet_gpu(paths, lazy = FALSE)
+  }, calibration = "kernel")
+})
+
 # The whole read: the header and the type guess (one parse of the file as text), the
 # typed read, the conversions to the types readr gives, and collect().
 test_that("perf: csv_read", {

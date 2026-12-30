@@ -261,9 +261,31 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// gpu_parquet_open
+List gpu_parquet_open(CharacterVector paths_);
+RcppExport SEXP _cuplyr_gpu_parquet_open(SEXP paths_SEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< CharacterVector >::type paths_(paths_SEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_open(paths_));
+    return rcpp_result_gen;
+END_RCPP
+}
+// gpu_parquet_counts
+NumericVector gpu_parquet_counts(bool reset);
+RcppExport SEXP _cuplyr_gpu_parquet_counts(SEXP resetSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< bool >::type reset(resetSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_counts(reset));
+    return rcpp_result_gen;
+END_RCPP
+}
 // gpu_parquet_read
-SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows, CharacterVector targets, List levels, List filters, CharacterVector expect);
-RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP) {
+SEXP gpu_parquet_read(CharacterVector paths, SEXP columns, double num_rows, CharacterVector targets, List levels, List filters, CharacterVector expect, CharacterVector expect_types, CharacterVector stats_bad);
+RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP stats_badSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -274,7 +296,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< List >::type levels(levelsSEXP);
     Rcpp::traits::input_parameter< List >::type filters(filtersSEXP);
     Rcpp::traits::input_parameter< CharacterVector >::type expect(expectSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect));
+    Rcpp::traits::input_parameter< CharacterVector >::type expect_types(expect_typesSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type stats_bad(stats_badSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1402,7 +1426,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 14},
     {"_cuplyr_gpu_csv_convert", (DL_FUNC) &_cuplyr_gpu_csv_convert, 6},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
-    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 7},
+    {"_cuplyr_gpu_parquet_open", (DL_FUNC) &_cuplyr_gpu_parquet_open, 1},
+    {"_cuplyr_gpu_parquet_counts", (DL_FUNC) &_cuplyr_gpu_parquet_counts, 1},
+    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 9},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},
     {"_cuplyr_parquet_decode_netstrings", (DL_FUNC) &_cuplyr_parquet_decode_netstrings, 1},

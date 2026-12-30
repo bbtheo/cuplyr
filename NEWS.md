@@ -529,6 +529,25 @@
   return frees its temporary GPU memory. Results, warnings and errors are
   unchanged (#126).
 
+* `read_parquet_gpu()` opens and reads files faster: opening a file reads its
+  footer once and no longer runs libcudf's reader, a read hands libcudf a single
+  parse of the footers (it was parsed twice at open and again by every read), a
+  file with text columns and a page index but no statistics is no longer copied
+  whole into host memory to find the index, and the check for R's integer `NA`
+  stored as a value uses the footer's statistics instead of a reduction per
+  integer column. On an RTX 5070 a file of 300 integer columns reads in about
+  3 ms instead of 16 and 50 small files in about 7 ms instead of 16. Values,
+  types and warnings are unchanged, and so are the classes and headlines of the
+  errors. A file with a page index whose pages don't fit their column chunk (its
+  footer is intact) now fails at the read with `cuplyr_error_parquet_invalid`,
+  naming the file, and not when a lazy table is made; before, it broke the GPU
+  for the rest of the session. Only the columns that are read are held to this.
+  A file that holds `INT_MIN` as a value while its statistics wrongly give a
+  larger minimum keeps that number instead of reading it as `NA`. A valid file
+  with a page index and a row group without rows no longer ends the R session,
+  and text sizes in a page index that don't add up to the footer's total are
+  ignored; before, they broke the GPU or gave a wrong string (#411, #301).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each

@@ -20,7 +20,9 @@ _cuplyr_gpu_csv_read	15
 _cuplyr_gpu_csv_sample	14
 _cuplyr_gpu_csv_convert	6
 _cuplyr_gpu_parquet_probe	1
-_cuplyr_gpu_parquet_read	7
+_cuplyr_gpu_parquet_open	1
+_cuplyr_gpu_parquet_counts	1
+_cuplyr_gpu_parquet_read	9
 _cuplyr_gpu_parquet_write	8
 _cuplyr_parquet_encode_netstrings	1
 _cuplyr_parquet_decode_netstrings	1
