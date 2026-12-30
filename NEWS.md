@@ -558,7 +558,7 @@
   hold are no longer used with libcudf 26.10: sizes moved from one page to
   another gave wrong strings (#411).
 
-* `read_parquet_gpu()` reads long or mostly different text 2 to 8 times faster from
+* `read_parquet_gpu()` reads long or mostly different text up to 6 times faster from
   files with one large page of it, or with the large dictionary that arrow starts
   and gives up. A GPU goes through the strings of a page one after the other, so
   the same CPU threads rewrite such a column into smaller pages without a
