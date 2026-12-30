@@ -250,7 +250,7 @@ test_that("a damaged file that libcudf refuses gives the same error through the 
         for (mode in hp_modes) expect_identical(answer(mode), want, info = paste(name, at, type, mode))
       }
     }
-    expect_gt(refused, 20L)
+    expect_identical(refused, 30L)
   }
   expect_identical(hp_read(hp_file("arrow_layout_snappy"), "rewrite")$data, hp_known())
 })
