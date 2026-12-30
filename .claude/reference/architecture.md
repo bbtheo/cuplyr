@@ -833,8 +833,9 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   - A key that `longer_distinct()` turns down also paid for its encode: about 0.2 ms at 1e4 and 1e5
     rows, 0.2 to 0.55 at 2e5 to 4e5, 0.3 to 0.75 at 5e5 and 0.35 to 1.7 at 1e6. That is 1 to 12 %
     where the sort takes over 3 ms (1e5 rows, 95 % `"-"` beside 98-byte URLs: 5.9 ms, the string
-    sort 5.6, ranked 19) and up to 1.4x where it takes under 1. Beside text of 10,000 bytes that
-    differs at its start (1e5 rows, 95 % `"-"`) 1.0 ms become 2.8.
+    sort 5.6, ranked 19) and up to 1.4x where it takes under 1. Long text that differs at its start
+    pays more, because the string sort hardly reads it: 1e6 rows, 90 % `"-"` beside 400 bytes, 3.3
+    ms become 4.4; 1e5 rows, 95 % `"-"` beside 10,000 bytes, 1.0 ms become 2.8.
   - The check does not see frequent values about as long as the others. Beside 3,500 to 14,000
     distinct 98-byte URLs, which have a long common start, a frequent value without that start is
     cheap for the string sort. From 50,000 to 200,000 rows such a key takes up to 1.5x as long (20
