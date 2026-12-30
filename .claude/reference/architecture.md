@@ -870,6 +870,8 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     the chunks that must go, and if that doesn't work either, by libcudf alone. Before libcudf reads
     alone every gzip and zstd chunk is looked at, and a page of several parts is an error, as is one that
     doesn't decompress. All else has libcudf's error.
+  - *Cold files*: one thread asks the kernel for the chunks (`read_ahead()`), and pages that are there are
+    made before the headers of the next chunk are read. The other order waits for the whole file first.
   - *Short of something*: `Reader` opens at most one file per thread, for speed; without a descriptor, or
     when the path names another file by now, it reads through libcudf's source. A slot that can't be pinned
     is ordinary memory, and work whose thread doesn't start is done by the others.

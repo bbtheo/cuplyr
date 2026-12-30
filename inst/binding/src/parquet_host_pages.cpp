@@ -622,6 +622,7 @@ struct HostPages {
     std::vector<cudaStream_t> streams;    // of what was asked for
     std::exception_ptr broken;            // why `passing` stopped
     HostDone done;                        // chunks made
+    bool cold = false;                    // the disk is still reading the chunks
     bool odd = false;                     // libcudf asked for something that isn't whole chunks
     std::thread reader;
 
@@ -639,7 +640,6 @@ struct HostPages {
     // thread: two or four were slower, they wait for each other in the page cache.)
     void read_ahead() {
         const size_t step = 1 + chunks.size() / 16;  // (a look at some of them)
-        bool cold = false;
         Reader r;
         for (size_t i = 0; i < chunks.size() && !cold; i += step) cold = r.cold(*chunks[i].file, chunks[i].at, chunks[i].len);
         if (!cold || simulated == HostSimulate::Threads) return;
@@ -657,6 +657,7 @@ struct HostPages {
         std::vector<Job> todo;
         size_t next = 0;                  // the jobs before it are cut into units, or being cut
         int cutting = 0;                  // threads that are at it
+        bool cold = false;
         std::deque<Unit> units;
         std::optional<HostPagesError> error;
         std::mutex mu;
@@ -774,7 +775,9 @@ struct HostPages {
                 std::unique_lock<std::mutex> l(w.mu);
                 w.more.wait(l, [&w] { return w.error || w.next < w.todo.size() || !w.units.empty() || w.cutting == 0; });
                 if (w.error) return;
-                if (w.next < w.todo.size()) {
+                // (To cut a chunk is to read all its headers. In a cold file that takes as long as the disk does, so
+                // what is there is made first.)
+                if (w.next < w.todo.size() && !(w.cold && !w.units.empty())) {
                     job = &w.todo[w.next++];
                     ++w.cutting;
                     l.unlock();
@@ -828,6 +831,7 @@ struct HostPages {
         if (streams.empty() && own.empty() && !odd) return;
         Work w;
         w.todo = std::exchange(jobs, {});
+        w.cold = cold;
         std::exception_ptr err = std::exchange(broken, nullptr);
         if (odd) w.error = HostPagesError{"", "an unexpected read", false};
         if (!w.error && !err) {
