@@ -551,15 +551,14 @@
 * `read_parquet_gpu()` reads files with large pages faster, as DuckDB and arrow
   write them: up to four CPU threads decompress the snappy, gzip and zstd column
   chunks that a GPU is slow at. On an RTX 5070 a DuckDB file of seven columns
-  and 1e6 rows reads in about 10 ms instead of 16, and the same file with gzip in
-  28 instead of 79. Most files whose pages suit the GPU take the time they took;
-  files of about 1,000 rows take up to 0.1 ms longer. Only
-  the row groups that a `filter()` needs count: 1 of the 33 of a DuckDB file of
-  4e6 rows takes 10 ms instead of 42. The new option
-  `cuplyr.parquet_host_threads` sets the number of threads (0 to 16; 0 leaves the
-  work to the GPU). The text sizes per page that a page index can hold are no
-  longer used with libcudf 26.10: sizes moved from one page to another gave wrong
-  strings (#411).
+  and 1e6 rows reads in about 11 ms instead of 16, and the same file with gzip
+  in 28 instead of 79. Most files whose pages suit the GPU take the time they
+  took; files of about 1,000 rows take up to 0.1 ms longer. Only the row groups
+  that a `filter()` needs count: 1 of the 33 of a DuckDB file of 4e6 rows takes
+  10 ms instead of 42. The new option `cuplyr.parquet_host_threads` sets the
+  number of threads (0 to 16; 0 leaves the work to the GPU). The text sizes per
+  page that a page index can hold are no longer used with libcudf 26.10: sizes
+  moved from one page to another gave wrong strings (#411).
 
 * `read_parquet_gpu()` reads long or mostly different text up to 6 times faster from
   files with one large page of it, or with the large dictionary that arrow starts
