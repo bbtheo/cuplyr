@@ -16,10 +16,9 @@
 # (a maintainers' decision: ranking it there was slower than main in many cases).
 # From the row threshold on, a leading key keeps the string sort when more than half of
 # its rows are NA or "", or when too many of its other values are distinct (the share
-# allowed grows with the rows). Rows of up to 4 bytes ("-", "none") do not help a key whose
-# longer values are distinct; a key of short codes only is judged on all its values. The
-# length of the text sets no limit (a maintainers' decision: long text that repeats gains
-# the most).
+# allowed grows with the rows). The length of the text sets no limit (a maintainers'
+# decision: long text that repeats gains the most), and a placeholder such as "-" is a
+# value like any other.
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -317,7 +316,7 @@ test_that("text that is mostly empty strings is not ranked", {
   expect_equal(p16_both(mixed, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
 })
 
-test_that("a short placeholder in most rows does not get distinct text ranked", {
+test_that("text that is mostly a short placeholder keeps dplyr's order", {
   skip_if_no_gpu()
   t409_defaults()
   # `share` of the rows hold `word`; of the others a share `distinct` is distinct text
@@ -332,12 +331,14 @@ test_that("a short placeholder in most rows does not get distinct text ranked", 
   }
   number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
   for (word in c("-", "none")) {
-    # few of all values are distinct only because the placeholder repeats
+    # few of all values are distinct only because the placeholder repeats; whether such a
+    # key is ranked is a question of speed left open (a rule that refused it cost other keys
+    # more than it saved)
     d <- placeholder(word, 0.95, 1)
-    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0), info = word)
-    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 0, lazy = 0), info = word)
-    expect_equal(p16_both(d, number, "text_rank"), c(eager = 0, lazy = 0), info = word)
-    # when the other values repeat as well, a rank still pays
+    expect_same_as_dplyr(d, function(x) arrange(x, g))
+    expect_same_as_dplyr_lazy(d, function(x) arrange(x, desc(g), i))
+    expect_same_as_dplyr(d, number)
+    # when the other values repeat as well, a rank pays
     d <- placeholder(word, 0.6, 0.02)
     expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1), info = word)
     expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1), info = word)
