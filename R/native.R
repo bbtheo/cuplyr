@@ -350,6 +350,10 @@ parquet_footer_layout_cpp <- function(path) {
     .Call(.cuplyr_native$`_cuplyr_parquet_footer_layout_cpp`, path)
 }
 
+file_cached_share <- function(path) {
+    .Call(.cuplyr_native$`_cuplyr_file_cached_share`, path)
+}
+
 roll_median_cpp <- function(x, n, na_rm) {
     .Call(.cuplyr_native$`_cuplyr_roll_median_cpp`, x, n, na_rm)
 }

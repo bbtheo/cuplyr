@@ -267,6 +267,8 @@ inline void read_page(const Data& d, Block& b, Made& g) {
     g.parts.clear();
     g.bytes = 0;
     if (d.rows < 0 || d.rows > kMaxRows) throw PageError{"a page of too many rows"};
+    // (libcudf looks at it in a page of nulls too, which need not have one)
+    if (d.dict && d.p < d.end && *d.p > 32) throw PageError{"a bit width past 32"};
     const bool optional = d.levels != nullptr;
     Hybrid levels, idx;
     if (optional) levels = Hybrid(d.levels, d.levels_end, 1);
@@ -286,7 +288,6 @@ inline void read_page(const Data& d, Block& b, Made& g) {
             nulls += int64_t(m - n);
         }
         if (d.dict) {
-            // (a page of nulls need not have a bit width)
             if (n > 0 && !any) idx = indices(d), any = true;
             if (n > 0) b.read_indices(idx, n, *d.dict);
             for (size_t i = 0; i < n; ++i) {

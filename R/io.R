@@ -174,7 +174,8 @@ parquet_footer_walk <- function(on) {
 }
 
 # Test hook: what the reader has done since the last reset, a named numeric vector
-# (walk, libcudf_footer, probe_read, int_min_reduce, page_index_only). `reset = TRUE`
+# (walk, libcudf_footer, probe_read, int_min_reduce, page_index_only, rule_header,
+# read_ahead: see ParquetCounts in parquet_footer.hpp). `reset = TRUE`
 # returns the counts so far and sets them to 0.
 parquet_footer_counts <- function(reset = FALSE) {
   gpu_parquet_counts(isTRUE(reset))
@@ -525,7 +526,8 @@ parquet_diff <- function(want, got) {
 #' estimated to be faster, and the GPU the others. A GPU is also slow at a page of
 #' very many strings and at a large dictionary, so the threads rewrite the column
 #' chunks of text that have one, uncompressed ones too, into small pages that it
-#' reads fast. The values are the same.
+#' reads fast. The row groups that a `filter()` leaves out by their statistics
+#' don't count in that estimate. The values are the same.
 #' `options(cuplyr.parquet_host_threads = )` sets the number of threads, and 0
 #' leaves the work to the GPU. The threads keep 2.5 MB of memory each between
 #' reads, and 10 MB more when gzip or zstd files are read.

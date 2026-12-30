@@ -638,7 +638,8 @@ List gpu_parquet_open(CharacterVector paths_) {
 
 // What the reader has done since the last reset (the hooks of the footer tests):
 // footers parsed by the walk and by libcudf, zero-row reads, device reductions of the
-// INT_MIN check, and reads that were given a file's page index alone.
+// INT_MIN check, reads that were given a file's page index alone, and what
+// parquet_host_pages.cpp counts.
 // [[Rcpp::export]]
 NumericVector gpu_parquet_counts(bool reset) {
     auto& c = cuplyr::parquet_counts();
@@ -646,9 +647,10 @@ NumericVector gpu_parquet_counts(bool reset) {
         return static_cast<double>(reset ? a.exchange(0) : a.load());
     };
     NumericVector out = NumericVector::create(take(c.walk), take(c.libcudf_footer), take(c.probe_read),
-                                              take(c.int_min_reduce), take(c.page_index_only));
+                                              take(c.int_min_reduce), take(c.page_index_only),
+                                              take(c.rule_header), take(c.read_ahead));
     out.names() = CharacterVector::create("walk", "libcudf_footer", "probe_read", "int_min_reduce",
-                                          "page_index_only");
+                                          "page_index_only", "rule_header", "read_ahead");
     return out;
 }
 
@@ -1040,6 +1042,8 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
 
     ReadFilter filter;  // (it holds device memory: every argument is a C++ value by now)
     build_filter(atoms, filter);
+    // (whole numbers in range, or build_filter() had stopped)
+    for (const FilterAtom& a : atoms) host.filter.push_back({a.col, a.op, static_cast<int64_t>(a.value)});
 
     // pandas metadata off (see gpu_parquet_probe())
     auto builder = cudf::io::parquet_reader_options::builder().use_pandas_metadata(false);

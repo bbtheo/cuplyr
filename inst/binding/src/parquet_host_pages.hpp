@@ -42,6 +42,12 @@ struct HostChunkId {
     auto operator<=>(const HostChunkId&) const = default;
 };
 
+// A condition of the read's filter, `column <op> value`, on a whole-number column and in the file's unit.
+struct HostBound {
+    std::string column, op;  // EQUAL, NOT_EQUAL, LESS, LESS_EQUAL, GREATER or GREATER_EQUAL
+    int64_t value;
+};
+
 enum class HostUse {
     Alone,   // none: every chunk is libcudf's. One it would decompress in part is an error.
     Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...)
@@ -55,6 +61,7 @@ struct HostRequest {
     std::vector<std::string> paths;
     std::vector<FileId> ids;           // the paths' files, taken before libcudf opened them
     std::vector<std::string> columns;  // top-level names, the filter's too; empty: all
+    std::vector<HostBound> filter;     // what every row that is read has to meet
     std::vector<HostChunkId> several;  // the chunks libcudf would decompress in part, as far as known
     HostUse use = HostUse::Rule;
     int threads = 0;                   // the most to use; 0: none but the caller's

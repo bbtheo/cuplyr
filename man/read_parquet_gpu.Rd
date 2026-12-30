@@ -230,7 +230,8 @@ decompress the snappy, gzip and zstd column chunks for which that is
 estimated to be faster, and the GPU the others. A GPU is also slow at a page of
 very many strings and at a large dictionary, so the threads rewrite the column
 chunks of text that have one, uncompressed ones too, into small pages that it
-reads fast. The values are the same.
+reads fast. The row groups that a \code{filter()} leaves out by their statistics
+don't count in that estimate. The values are the same.
 \code{options(cuplyr.parquet_host_threads = )} sets the number of threads, and 0
 leaves the work to the GPU. The threads keep 2.5 MB of memory each between
 reads, and 10 MB more when gzip or zstd files are read.

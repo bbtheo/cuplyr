@@ -86,6 +86,7 @@ _cuplyr_gpu_slice_rank_grouped	9
 _cuplyr_gpu_window	3
 _cuplyr_parquet_stats_untrusted	1
 _cuplyr_parquet_footer_layout_cpp	1
+_cuplyr_file_cached_share	1
 _cuplyr_roll_median_cpp	3
 _cuplyr_gpu_sorted_min_rows	1
 _cuplyr_gpu_sorted_hits	0

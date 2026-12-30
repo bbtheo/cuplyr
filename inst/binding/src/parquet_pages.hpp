@@ -113,6 +113,11 @@ constexpr size_t kLongestHeader = size_t(1) << 24;  // (statistics can be long)
 // Parses the header at `p` and builds the one of the uncompressed page: the same page type and
 // sub-struct (values, encodings, statistics), both sizes the uncompressed one, no checksum.
 // Returns the header's length.
+//
+// What libcudf refuses in a header (parse_page_header_fn and parse_valid_page_header() in its page_hdr.cu) is
+// refused here, because it never sees this one: a field it knows with another type than the format says. It skips
+// the fields it doesn't know. (A data page without bytes, which it refuses too, is pages_of()'s to see.) A negative
+// number of rows or nulls it takes, and reads what lies in memory then: that file is its alone.
 inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     Thrift t{p, n};
     int64_t type = -1, unc = -1, comp = -1, def = 0, rep = 0, values = -1;
@@ -120,30 +125,36 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     pg.enc = pg.def_enc = pg.rep_enc = pg.nulls = pg.rows = -1;
     int64_t sub = 0;  // the field of the page's own struct: 5 a data page, 7 a dictionary, 8 a v2 data page
     size_t sub_at = 0, sub_end = 0;
+    const auto is = [](bool ok) {
+        if (!ok) throw PageError{"a field of the wrong type in a page header"};
+    };
     t.fields(0, [&](int64_t id, int wire) {
-        if (id >= 1 && id <= 3 && wire == 5) {
+        if (id >= 1 && id <= 3) {
+            is(wire == 5);
             (id == 1 ? type : id == 2 ? unc : comp) = t.whole();
             return true;
         }
-        if (id >= 5 && id <= 8 && wire == 12) {
-            if (sub != 0) throw PageError{"a page header of two kinds"};
-            sub = id;
-            sub_at = t.pos;
-            t.fields(1, [&](int64_t f, int w) {
-                if (f == 1 && w == 5) { values = t.whole(); return true; }
-                if (f == (id == 8 ? 4 : 2) && w == 5) { pg.enc = t.zigzag(); return true; }
-                if (id == 5 && (f == 3 || f == 4) && w == 5) { (f == 3 ? pg.def_enc : pg.rep_enc) = t.zigzag(); return true; }
-                if (id != 8) return false;
-                if ((f == 2 || f == 3) && w == 5) { (f == 2 ? pg.nulls : pg.rows) = t.zigzag(); return true; }
-                if (f == 5 && w == 5) { def = t.whole(); return true; }
-                if (f == 6 && w == 5) { rep = t.whole(); return true; }
-                if (f == 7) { pg.packed = w == 1; return true; }
-                return false;
-            });
-            sub_end = t.pos;
+        if (id != 5 && id != 7 && id != 8) return false;
+        is(wire == 12);
+        if (sub != 0) throw PageError{"a page header of two kinds"};
+        sub = id;
+        sub_at = t.pos;
+        t.fields(1, [&](int64_t f, int w) {
+            if (f < 1 || f > (id == 5 ? 4 : id == 7 ? 2 : 7)) return false;
+            if (f == 7) {
+                is(w == 1 || w == 2);
+                pg.packed = w == 1;
+                return true;
+            }
+            is(w == 5);
+            if (f == 1) values = t.whole();
+            else if (id != 8) (f == 2 ? pg.enc : f == 3 ? pg.def_enc : pg.rep_enc) = t.zigzag();
+            else if (f == 4) pg.enc = t.zigzag();
+            else (f == 2 ? pg.nulls : f == 3 ? pg.rows : f == 5 ? def : rep) = t.whole();
             return true;
-        }
-        return false;
+        });
+        sub_end = t.pos;
+        return true;
     });
     // (libcudf goes by the type, and calls one that doesn't fit an error: it must not be hidden from it)
     if (type != (sub == 5 ? 0 : sub == 7 ? 2 : sub == 8 ? 3 : -2) || unc < 0 || comp < 0 || values < 0 ||

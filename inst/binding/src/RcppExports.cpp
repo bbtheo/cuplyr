@@ -1118,6 +1118,17 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// file_cached_share
+double file_cached_share(std::string path);
+RcppExport SEXP _cuplyr_file_cached_share(SEXP pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(file_cached_share(path));
+    return rcpp_result_gen;
+END_RCPP
+}
 // roll_median_cpp
 Rcpp::NumericVector roll_median_cpp(Rcpp::NumericVector x, int n, bool na_rm);
 RcppExport SEXP _cuplyr_roll_median_cpp(SEXP xSEXP, SEXP nSEXP, SEXP na_rmSEXP) {
@@ -1515,6 +1526,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_window", (DL_FUNC) &_cuplyr_gpu_window, 3},
     {"_cuplyr_parquet_stats_untrusted", (DL_FUNC) &_cuplyr_parquet_stats_untrusted, 1},
     {"_cuplyr_parquet_footer_layout_cpp", (DL_FUNC) &_cuplyr_parquet_footer_layout_cpp, 1},
+    {"_cuplyr_file_cached_share", (DL_FUNC) &_cuplyr_file_cached_share, 1},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},
     {"_cuplyr_gpu_sorted_min_rows", (DL_FUNC) &_cuplyr_gpu_sorted_min_rows, 1},
     {"_cuplyr_gpu_sorted_hits", (DL_FUNC) &_cuplyr_gpu_sorted_hits, 0},
