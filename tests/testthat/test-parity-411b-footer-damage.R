@@ -17,8 +17,8 @@ fd_skip <- function(field, value, data_at) {
   (field == "dictionary_page_offset" && (value %in% 0:1 || value >= data_at)) ||
     (field == "data_page_offset" && value %in% 0:1) || (field == "total_compressed_size" && value == 1) ||
     (field == "codec" && value == 7) ||
-    # (libcudf 26.02 asks for that much memory, and a read soon after running out writes to memory that isn't there yet)
-    (field == "total_compressed_size" && value > 2^40 && startsWith(as.character(cuplyr_build_versions()[["libcudf"]]), "26.02"))
+    # (libcudf 26.02 asks for that much memory, and a later read can write to memory that isn't there yet)
+    (field == "total_compressed_size" && value > 1e9 && startsWith(as.character(cuplyr_build_versions()[["libcudf"]]), "26.02"))
 }
 
 test_that("a footer that makes no sense gives what libcudf alone gives, on every route", {
