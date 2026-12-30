@@ -278,7 +278,7 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 | `type_names.hpp`, `column_utils.hpp`, `cuda_utils.hpp` | the type strings of `schema$types`; host-side questions about a column; checked CUDA calls |
 | `transfer_io.cpp`, `transfer_staging.*`, `r_strings.hpp`, `r_to_column.hpp` | upload and collect |
 | `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp`, `io_common.hpp` | file readers, the footer check, what the readers share |
-| `parquet_host_pages.*`, `parquet_pages.hpp`, `parquet_snappy.hpp` | decompressing Parquet pages on the host: which chunks, the threads, the page headers |
+| `parquet_host_pages.*`, `parquet_pages.hpp`, `parquet_text_pages.hpp`, `parquet_snappy.hpp` | decompressing Parquet pages on the host and rewriting those of text: which chunks, the threads, the page headers, the strings |
 | `r_unwind.hpp` | `UnwindToken`: R calls that can jump out of C++ |
 | `sorted_path.*` | the sorted fast paths |
 | `memory_resource.cpp`, `cuplyr_mr.hpp`, `gpu_scope.cpp` | the memory resource, its RMM shims, release scopes |
@@ -844,8 +844,13 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     They scale with the GPU's clock and number of units and with the number of threads, not with the
     CPU's speed: a much slower CPU beside a fast GPU gets the host more often than it should. Refit
     with `parquet_host_pages("all")` and `("rewrite")` against the option at 0; a wrong choice for the host
-    is the worse mistake. The rule counts every row group of the read, also those a filter then leaves out;
-    only the chunks libcudf asks for are made.
+    is the worse mistake. The footers come first (`shape_of()`): what they leave open (the number of pages, in
+    files of DuckDB and older writers; how long a dictionary's strings are) is taken as what speaks most for the
+    host, and only if that gives the host anything are page headers read, one or two per column and not per
+    chunk, all asked of the disk at once (`ask_headers()`).
+  - *Filters* (`may_match()`): a row group that the pushed conditions rule out by its statistics is left to
+    libcudf, which won't ask for it: it doesn't count in the rule, no header of it is read and the disk isn't
+    asked for it. That is a guess at what libcudf's own statistics filter does; a wrong one costs time, never a row.
   - *Text* (`rewrite()`, `make_text()`, `parquet_text_pages.hpp`): libcudf goes through the strings of a
     dictionary or PLAIN page, and through the dictionary indices of any other, one after the other, one thread
     per page. That is the slow part of arrow's 1 MB dictionaries, of DuckDB's pages of 122,880 rows and of
@@ -857,6 +862,9 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     the decompression and tries a few limits for it. A chunk with other encodings, over 2^24 rows, or that
     would grow more than 64 times stays as it is; a length, level or index that doesn't fit is refused, and
     libcudf alone reads the file. A page of many rows of numbers is as slow in libcudf and isn't cut.
+  - *Page headers* (`parse_page_header()`): libcudf sees new ones, so what it refuses in the old ones is refused here,
+    field by field: compare with its `page_hdr.cu` when libcudf changes. `test-parity-411b-page-headers.R`
+    changes every byte of a few headers and compares with libcudf alone.
   - *Which chunks must go* (`PageLook`): libcudf decompresses only the first member of a gzip
     page and the first frame of a zstd page, and says nothing. A range with gzip or zstd chunks that are
     left to libcudf is therefore read by `Passing`, through pinned slots, and the look goes from page to
@@ -870,8 +878,12 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     the chunks that must go, and if that doesn't work either, by libcudf alone. Before libcudf reads
     alone every gzip and zstd chunk is looked at, and a page of several parts is an error, as is one that
     doesn't decompress. All else has libcudf's error.
-  - *Cold files*: one thread asks the kernel for the chunks (`read_ahead()`), and pages that are there are
-    made before the headers of the next chunk are read. The other order waits for the whole file first.
+  - *Cold files*: before anything else of a chunk is read, a few are looked at (`cold()`, once: the question
+    itself makes the kernel fetch those bytes). If one isn't in the page cache, one thread asks for all chunks
+    that the host could take and a filter doesn't rule out (`read_ahead()`), whoever then decompresses them. With
+    `==` on a column that has bloom filters libcudf may leave out more, so the disk is asked once libcudf has
+    said what it wants (`ahead_late`). Pages that are there are made before the headers of the next chunk are
+    read; the other order waits for the whole file first.
   - *Short of something*: `Reader` opens at most one file per thread, for speed; without a descriptor, or
     when the path names another file by now, it reads through libcudf's source. A slot that can't be pinned
     is ordinary memory, and work whose thread doesn't start is done by the others.

@@ -265,7 +265,7 @@ cuplyr_option_registry <- list(
   parquet_host_threads = opt_new(
     "parquet_host_threads", 4, NA_character_,
     opt_parse_threads, opt_unset_null,
-    "Most CPU threads that decompress Parquet pages where that is faster than on the GPU (0: none).",
+    "Most CPU threads that decompress Parquet pages, or rewrite text, where that is faster than on the GPU (0: none).",
     "a whole number from 0 to 16"
   ),
   roll_median = opt_new(
