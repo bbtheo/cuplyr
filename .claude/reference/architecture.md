@@ -986,7 +986,7 @@ switches, which are read only by the load that creates the resource.
 - The buffer pool is never destroyed by a static destructor: CUDA may be gone at exit.
 - A verb returns when its work is queued. A timing needs `gpu_sync()`. `collect()` and `print()`
   wait by themselves.
-- **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
+- **Text to R** (`fill_character()`, `transfer_io.cpp`): R's lookup of one string per row is
   most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
   `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) the column is encoded with
   `cudf::dictionary::encode()` when `cudf::approx_distinct_count` is at most a share (0.7) of its
@@ -998,22 +998,71 @@ switches, which are read only by the load that creates the resource.
   qualify or whose keys hold a NUL byte (or a string past R's limit): today's route then raises
   today's error, naming the first such string in row order. A wrong estimate costs time, never a
   value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
-  fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
-  Two rules hold while the route holds the device dictionary (`fill_from_dictionary()`). An R
-  allocation is made only inside an `R_UnwindProtect` region: an R memory error is a longjmp past
-  C++ destructors and would leave the dictionary allocated for the session. `UnwindToken` runs the
-  region with a continuation token made *before* the encode (`Rcpp::unwindProtect()` makes its
-  token, an R allocation, on entry) and rethrows a jump as `Rcpp::LongjumpException` from a C++
-  frame, so the dictionary is freed and `END_RCPP` resumes R's error. And a C++ exception never
-  crosses the region's C frames: the keys' offsets and bytes (64-bit offsets possible) come down
-  to host buffers first, the NUL / length check runs on them, and the region holds only R's calls
-  (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
-  afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
-  destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
-  makes R's allocations fail with `mem.maxVSize()` at the result vector, the key vector and the
-  strings). Test hooks:
+  fallbacks); factor levels never do (`may_encode = false`: keys are distinct by definition).
+  The keys' offsets and bytes (64-bit offsets possible) come down to host buffers first, the NUL /
+  length check runs on them, and the codes stream afterwards into a loop that allocates no R memory
+  (`fill_from_dictionary()`). Test hooks:
   `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
   column filled from codes.
+- **An R error on the way to R** (`gpu_collect()`, `gpu_collect_slice()`, `gpu_head()`: `collect()`,
+  `pull()`, `print()`). R's out-of-memory error and an embedded NUL in `Rf_mkCharLenCE()` leave the
+  C++ code by `longjmp`, past every destructor: an `Rcpp::XPtr` or any Rcpp-preserved object stays in
+  Rcpp's precious list (the table's external pointer is then never collected and the table stays on
+  the card for the session), host buffers and the table's `shared_ptr` are never released. The rules
+  for everything these three call (the block comment above the download code in
+  `transfer_io.cpp` has them; `test-parity-419-collect-unwind.R` tests them):
+  1. **Nothing Rcpp-preserved and no copy of the table's `shared_ptr` is alive at an R call that can
+     jump.** The exports take `SEXP` (never `CharacterVector`: the generated wrapper preserves it),
+     reach the table through `get_table_view_raw()` (the address, no named `XPtr`; the `.Call`
+     argument keeps the pointer alive) and make R objects with `Rf_allocVector()` under
+     `PROTECT`/`Rcpp::Shield`, or as an element of the protected result list. R resets its own
+     protect stack on a jump.
+  2. **An R call that can jump while a C++ object with a destructor is alive runs in a region of the
+     export's `UnwindToken`.** The token is made first in the export, before any C++ object exists, and
+     serves every region in turn (a region's value is kept in it until the next region ends: store it
+     in the protected result at once). One region makes one column's vector and attributes
+     (`new_vector()`, through `Slot`) and one makes the strings of one staging chunk (`fill_strings()`);
+     never one per string (a `setjmp` per 4 MiB is free, one per string is not).
+  3. **A region holds R's own calls and plain loops only**: nothing that throws (`check_cuda`, `new`,
+     `std::vector::insert`, `Rcpp::stop`) and nothing with a destructor. Work that can throw is done
+     before the region (the carry of a string spanning chunks, the check for a string past R's limit).
+  4. **Exports are `// [[Rcpp::export(rng = false)]]`**: the generated `RNGScope` raises a counter
+     inside Rcpp, shared by every Rcpp package, which a skipped destructor leaves raised.
+  The error the user sees is R's own, unchanged. **Any R allocation can jump**, with an error (out of
+  memory, a NUL byte) or with an interrupt: R's garbage collector ends with `END_SUSPEND_INTERRUPTS`
+  and delivers a pending Ctrl-C at the first allocation that triggers a collection. That is why every
+  allocation on these routes runs in a region, and why no allocation is "too small to fail". No C++
+  on them raises an R warning, so `options(warn = 2)` is not a source of jumps. Device memory in a
+  skipped frame (the staging pool) is waited for and freed by the next operation's
+  `begin_operation()`. A new converter takes a `Slot`, allocates its vector with `slot.make()` and
+  writes into it; it never builds an Rcpp vector. Other exports that hold an `XPtr` while they call R
+  do not follow these rules. Code whose caller holds a device column (`decimal_to_f64_column()`, for
+  the parquet reader) makes no R object at all: an allocation there would leak the column. The
+  exports R calls after the transfer (`factor_from_codes_cpp()`, `int64_bits_to_double()`,
+  `gpu_dim()`, `gpu_dim_or_gone()`) keep rules 1 and 4 too: with an Rcpp vector as the argument, a
+  failed allocation of the result keeps the collected column in R's memory for the session. A
+  `SEXP` argument is not coerced, so they check its type and the R caller passes the exact one.
+- **Huge pages for a large result** (`collect()`, `pull()`; not `print()`, which collects about ten
+  rows). R takes a large vector's memory fresh from the system, and the first write to each 4 KiB
+  page is a page fault: about half the time of a 1e7-row, four-column `collect()`. `Slot::make()`
+  calls `advise_huge_pages()` (`transfer_io.cpp`), `madvise(MADV_HUGEPAGE)` on the whole huge pages
+  inside the new numeric, integer or logical vector's data (start rounded up, end down, so never a
+  byte outside the vector), after R allocates it and before the first write. The advice is therefore
+  only given for a vector made through `slot.make()`; a new converter that allocates in any other
+  way gets none, and a vector R initialises itself (character, list) is written before cuplyr can
+  ask, so those get none either. Any error from the call is ignored. **It is given only where the
+  kernel's THP `defrag` setting (the bracketed word in
+  `/sys/kernel/mm/transparent_hugepage/defrag`) is `defer` or `never`**, read once together with
+  `hpage_pmd_size` (2 MiB if absent); `enabled` = `never`, any other `defrag` (the kernel default
+  `madvise`, `defer+madvise`, `always`) or a missing file means no advice. Under those settings a
+  fault in an advised range may stall to compact memory directly, which on a host whose memory is
+  full of page cache could make `collect()` slower and push cached file data out; that could not be
+  measured on the development machine (`defrag` = `defer`), so the gain is only claimed where
+  nothing can stall (maintainers' decision, #417). A factor's codes and a POSIXct outside UTC are
+  copied again in R afterwards, so the gain there is smaller. Test hooks: `gpu_collect_hugepages(on)`
+  (logical; NA reads; returns the old setting; default TRUE) switches the advice, and
+  `gpu_collect_hugepage_count()` counts the vectors advised with a successful call in this process
+  (`test-parity-417-collect-hugepages.R`).
 
 ## Per-call cost
 

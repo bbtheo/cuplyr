@@ -240,6 +240,27 @@ the process instead of handing it back to the system. Upload took 37.7 to
 38.5 ms with the defaults and 39.2 to 39.6 ms with the changed setting. The
 tables show the default settings, which is what you get.
 
+On some systems `collect()` gets this memory faster. Linux hands out memory in
+blocks called pages, normally of 4 KB each. It can also hand out pages of 2 MB,
+so a large result needs far fewer of them. `collect()` asks for 2 MB pages only
+where asking can't make the system stop to clear space for one. That depends
+on a Linux setting called `defrag`. To see yours, run
+`readLines("/sys/kernel/mm/transparent_hugepage/defrag")` in R: the word in
+square brackets is the setting in use.
+
+- With `madvise`, the usual setting, `collect()` doesn't ask. The tables on
+  this page were measured without 2 MB pages, so they show what such a system
+  gets.
+- With `defer`, `collect()` asks, and the 1e7-row table above takes 40.9 ms
+  instead of 75.2 ms (measured 2026-12-29 on the same machine, which is set to
+  `defer`).
+- With `never`, `collect()` asks too. We did not measure that setting.
+
+This list is for systems where the file `enabled`, in the same folder, says
+`madvise`. Where it says `always`, Linux gives `collect()` these pages without
+being asked. We did not measure such a system, but expect times close to the
+`defer` case.
+
 A large result can also set off R's own garbage collector, a cost that belongs
 to R and not to the transfer. In a separate check on 2026-12-29 we collected a
 table of 4e6 rows and seven columns, one of them text with 500 distinct values,
