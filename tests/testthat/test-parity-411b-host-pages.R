@@ -153,7 +153,7 @@ test_that("a pushed filter, chosen columns and a printed table", {
   shown <- function(mode, threads) {
     withr::local_options(cuplyr.parquet_host_threads = threads)
     old <- parquet_host_pages(mode)
-    on.exit(parquet_host_pages(old))
+    on.exit(parquet_host_pages(old), add = TRUE)
     g <- read_parquet_gpu(f, lazy = TRUE) |> select(i, s)
     c(utils::capture.output(print(g)), utils::capture.output(explain(g)), utils::capture.output(print(head(g, 3L))))
   }
@@ -192,7 +192,7 @@ test_that("a file changed after it was opened is the same error on both routes",
   msg <- function(mode, threads) {
     withr::local_options(cuplyr.parquet_host_threads = threads)
     old <- parquet_host_pages(mode)
-    on.exit(parquet_host_pages(old))
+    on.exit(parquet_host_pages(old), add = TRUE)
     file.copy(hp_file("arrow_layout_snappy"), f, overwrite = TRUE)
     g <- read_parquet_gpu(f, lazy = TRUE)
     write_parquet_gpu(tbl_gpu(data.frame(z = 1:3)), f)
