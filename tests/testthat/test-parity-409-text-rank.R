@@ -20,7 +20,8 @@
 # decision: long text that repeats gains the most). A key keeps the string sort when its
 # distinct strings are clearly longer than its average row, which is what a placeholder such
 # as "-" in many rows does to it, and so do short codes with many NA on tables of fewer than
-# 300,000 rows (both maintainers' decisions).
+# 300,000 rows, and keys with more than 2,000 distinct strings in fewer than 225,000 rows
+# that are neither NA nor "" (all three maintainers' decisions).
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -364,6 +365,32 @@ test_that("text with a placeholder in many rows is not ranked, text of similar l
   expect_hits(tibble::tibble(i = seq_len(n), g = sample(pool, n, TRUE)), 1, "names")
   # NA and "" are not short text: the average is that of the other rows
   expect_hits(placeholder(c("", NA), 0.55, 0.02), 1, "empty and NA")
+})
+
+test_that("thousands of distinct strings are ranked on large tables only", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # `distinct` strings of one length; half of the rows hold one of the first 20
+  text <- function(n, distinct, na = 0) {
+    withr::local_seed(4100)
+    pool <- sprintf("https://www.example.com/shop/en/products/detail?item=%08d", sample.int(1e8, distinct))
+    g <- sample(c(pool, sample(pool[1:20], n %/% 2L, TRUE), sample(pool, n - n %/% 2L - distinct, TRUE)))
+    g[sample.int(n, round(n * na))] <- NA
+    tibble::tibble(i = seq_len(n), g = g)
+  }
+  expect_hits <- function(d, hits, what) {
+    want <- c(eager = hits, lazy = hits)
+    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), want, info = what)
+    expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
+                          "text_rank"), want, info = what)
+  }
+  expect_hits(text(100000L, 1700L), 1, "1,700 strings, 100,000 rows")
+  expect_hits(text(100000L, 5000L), 0, "5,000 strings, 100,000 rows")
+  expect_hits(text(240000L, 5000L), 1, "5,000 strings, 240,000 rows")
+  # NA rows do not make the table large
+  expect_hits(text(300000L, 5000L, na = 0.45), 0, "5,000 strings, 300,000 rows, 45 % NA")
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  expect_hits(text(100000L, 5000L), 1, "threshold 0")
 })
 
 test_that("short codes with many NA are ranked on large tables only", {
