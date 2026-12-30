@@ -7,14 +7,15 @@
 # or needs gigabytes free (a test that skips for lack of memory would skip
 # silently next to the shards), or it reads the memory-resource configuration
 # of its own process (the shards run with a smaller pool, see CONTRIBUTING.md).
-# So does a file that gives libcudf damaged files: libcudf can lose the GPU for the
-# process on one, now and then, and in a shard every later test would fail with it.
+# So does a file that gives libcudf many kinds of damage to read: it can lose the GPU
+# for the process on one, now and then, and in a shard every later test would fail
+# with it. (A few damaged files that libcudf always refuses are fine in a shard.)
 # It is not a place to hide a file that only passes in a particular order: a
 # file that fails in a shard but passes here has a bug to fix or report.
 #
 # New file that times something against a bound (timing_medians(),
-# timing_retry(), a bound on elapsed time), asserts GPU memory amounts, or
-# needs >= 1 GB free? Add it here with the reason.
+# timing_retry(), a bound on elapsed time), asserts GPU memory amounts,
+# needs >= 1 GB free, or tries many damaged files? Add it here with the reason.
 
 # --- asserts GPU memory amounts, or needs gigabytes free --------------------------
 test-memory-regression.R        # GPU memory deltas of verbs; the regression gate for leaks

@@ -770,13 +770,117 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
 - The check costs about 0.045 ms and one host sync, so each route has a row threshold: `arrange`
   4,000,000, `arrange_string` 10,000, `window` 100,000, `summarise` 100,000, `distinct` 3,000,000,
   `n_distinct` 10,000, `collect_text` 50,000 (not a sortedness check: the row threshold of
-  `collect()`'s text route, see "Transfers and streams").
+  `collect()`'s text route, see "Transfers and streams"), `text_rank` 10,000 (not one either:
+  the text rank route below).
 - **Exact class** (`arrange`, `window`): the check uses the sort's own comparator, orders and null
   order, so the stable permutation would be the identity. Any key type may take it.
 - **Switching class** (`summarise`, `distinct`, `n_distinct`): another algorithm with its own
   equality, so only an allowlist of key types takes it. Doubles never do, because grouping and
   sorting treat NaN, `NA` and -0 differently. `distinct` leaves out strings, where it is slower.
 - `cudf::unique_count()` returns 0 for an all-null column. `n_distinct()` of one is 1.
+- **Text rank** (`text_rank.hpp`, route `text_rank`, hit site `text_rank`): the text key that
+  leads the sort becomes the INT32 rank of its string among the distinct strings
+  (`dictionary::encode()`, then a sort of the keys and its inverse), so the row sort sorts
+  integers there. Same order and ties as the strings (libcudf compares bytes). The leading key is
+  `arrange()`'s first key (with `.by_group`, the first group key), a window's first group key,
+  or in an ungrouped window the first order key (not the constant key). Every later text key
+  keeps the string sort with no extra GPU work: the sort compares it only between rows tied on
+  the keys before it, and no cheap estimate told well when ranking pays there (later-key ranking
+  is a possible follow-up). It runs after the sorted check, which sees the strings, and only
+  when a sort is needed. Threshold 10,000 rows (`gpu_sorted_min_rows()["text_rank"]`; 0 skips
+  every limit below and ranks any leading text key with a value, which is what the `sorted0`
+  shard exercises). Above it, `rank_pays()` decides, and `kRankLimits` says how many of the
+  values that are neither `NA` nor `""` may be distinct:
+
+  | rows from | at most a quarter `NA` or `""` | at most half | more |
+  |---|---|---|---|
+  | 500,000 | 50 % | 25 % | never |
+  | 300,000 | 15 % | 7.5 % | never |
+  | 10,000 | 7.5 % | 7.5 % | never |
+
+  With fewer than 225,000 rows that are neither `NA` nor `""`, at most 2,000 values may be distinct
+  as well (`kSmallKey`; from about 26,700 such rows on that is less than 7.5 %). When a few long
+  values hold most of the rows there, the string sort is quick, and ranking the thousands of others
+  took up to 2.2 times as long (2e5 rows, 45 % `NA`, 200 bytes: 18 ms, ranked 40). A shape like
+  that can't be told from the estimate, so text that repeats evenly is given up with it.
+
+  Below 300,000 rows a key more than a quarter `NA` whose values are under 5 bytes long on average
+  is not ranked either (`kShortText`): a rank of such codes saves less than a millisecond, and
+  near the limit it costs time.
+
+  A placeholder such as `"-"` in most rows adds rows and one distinct value, so distinct text
+  beside it passes these limits, and nearly all of a rank's time goes into sorting distinct
+  strings. `longer_distinct()` therefore looks again once the key is encoded, before its strings
+  are sorted: the string sort runs when the distinct strings are on average more than 1.5 times as
+  long as the rows that are neither `NA` nor `""` (`kLongerDistinct`, at any size). Names of 3 to
+  30 characters with frequencies of 1/rank come out between 0.8 and 1.4. With few distinct values
+  about one such column in ten is over 1.2, and ranked it sorts in a third of the time or less.
+  That is why the limit is not 1.2.
+
+  The checks run cheapest first: the `NA` count, the length of short text with many `NA` (one
+  offset read back), one `approx_distinct_count()`, and only for a key that passes it the count of
+  `""` (runs of equal offsets, `unique_count()`). The estimate
+  keeps the default arguments, which leave `NA` out: with `null_policy::INCLUDE` libcudf 26.02
+  estimates far too high. The limits rise with the rows because the string sort jumps between
+  200,000 and 250,000 rows (about 2x for 25-byte text, 1.6x for 8-byte), and fall with `NA` and
+  `""` because it passes over such rows cheaply while the rank costs the same on every row. They
+  come from a grid of 1e4 to 1e6 rows, 1 to 75 % distinct, 0 to 75 % `NA`, 4 to 200 byte text
+  (RTX 5070). What is left, `arrange()` against the string sort alone:
+  - A key refused before the encode pays for the checks: up to 0.1 ms for text of up to 25 bytes at
+    1e4 and 1e5 rows (up to 11 %), up to 0.2 ms for 98 and 200 bytes from 5e4 to 4e5 rows (at most
+    1.5 %), and when it is mostly `""` 0.06 to 0.09 ms at 1e4 rows (up to 20 % for 8 bytes) and up
+    to 0.2 ms for codes at 1e6.
+  - The length of the text sets no limit. The estimate reads every byte, 5 to 8 us per MB, so long
+    text whose values are all distinct takes 1.3x as long at 1,000 bytes and 1.6x at 10,000 (100 MB
+    of text: 0.5 and 0.8 ms more). Long text that repeats gains the most: 1e4 rows of 100 values of
+    1,000 bytes take 1.0 ms ranked instead of 65.
+  - Ranked text that repeats evenly is at most 3 % slower from 8 bytes on. Codes of 4 to 6 bytes
+    near the limit take up to 10 % longer at 1e4 rows (0.1 ms). Codes that `kShortText` turns down pay
+    0.02 ms; with few distinct values a rank would save them up to 0.4 ms at 2e5 rows and 0.9 at
+    290,000.
+  - A key that `longer_distinct()` turns down also paid for its encode: about 0.2 ms at 1e4 and 1e5
+    rows, 0.2 to 0.55 at 2e5 to 4e5, 0.3 to 0.75 at 5e5 and 0.35 to 1.7 at 1e6. That is 1 to 16 %
+    where the sort takes over 3 ms (4e5 rows, 95 % `"-"` beside 6,000 98-byte URLs: 11.6 ms, the
+    string sort 11.2, ranked 19.5) and up to 1.4x where it takes under 1. Long text that differs at
+    its start pays more, because the string sort hardly reads it: 1e6 rows, 90 % `"-"` beside 400
+    bytes, 3.3 ms become 4.4.
+  - The check does not see frequent values about as long as the others, and `kSmallKey` turns down
+    most such keys, not all. Beside distinct URLs, which have a long common start, frequent values
+    without that start are cheap for the string sort. Such a key can still lose just inside the
+    2,000 values, and from 225,000 filled rows to about 400,000. It loses most when 20
+    to 2,000 about equally common values, two thirds as long as the others, hold most of the rows
+    (`arrange()`, string sort to ranked, by the length of the values that occur once):
+
+    | rows, `NA`, distinct values | 98 bytes | 200 | 400 | 1,000 |
+    |---|---|---|---|---|
+    | 50,000, 45 %, 1,900 | 5.2 to 8.2 ms | 9.9 to 16.5 | 18.3 to 32.0 | 42 to 71 |
+    | 226,000, none, 10,000 | 11.8 to 21.1 ms | 21.9 to 40.1 | 58.6 to 90.4 | |
+    | 411,000, 45 %, 10,000 | 11.7 to 20.0 | 24.7 to 44.3 | | |
+
+    The worst is 1.83x, and 32 ms; larger ones may exist. As a window's key it is up to 1.67x. With
+    20 frequent values as long as the others it was up to 1.35x, and only with many `NA`. With
+    frequencies of 1/rank the worst was 1.28x (412,000 SQL statements, 45 % `NA`: 62 to 79 ms). At
+    1e6 rows these keys gain. No perf test has this shape. The time goes into libcudf's sort of
+    the distinct strings, which is slow for long strings with a common start.
+  - Gains `kSmallKey` gives up, for text that repeats evenly: 1e5 rows of 7,000 values take 5.8 ms
+    with 25 bytes, ranked 4.1, and 9.9 with 200 bytes, ranked 1.6; 220,000 rows of 2,200 98-byte
+    URLs take 53, ranked 10.6.
+  - Gains `longer_distinct()` gives up: every key whose frequent values are much shorter than the
+    rest, also when the longer ones repeat. 1e6 rows, 60 % `"(direct) / (none)"` beside 20,000
+    98-byte URLs: 95 ms, ranked 24. Names of 3 to 30 characters whose frequent values are the
+    shortest: 1e6 rows of 50 names 8.3 ms, ranked 0.8.
+
+  In `arrange()` and as a window's group key a NA row takes a rank past the others on the side
+  the key sorts last (the number of distinct strings ascending, -1 descending), so the rank has
+  no null mask. Where the rank is the only sort key (`arrange(g)`, `group_by(g)` without an
+  order) the INT32 sort then takes libcudf's radix path. With a second key, and in every
+  ungrouped window, whose constant key sorts first, it is the comparison sort, on integers. An
+  ungrouped window's order key keeps its nulls, which the rank scans and `percent_rank()`'s
+  count read. One hit per key ranked. Only a lack of GPU memory (`rmm::out_of_memory`) inside
+  the route is absorbed (the string sort runs, no hit); the OOM retry is not involved.
+  `arrange()` frees the rank before its gather. In a window the value columns keep their
+  strings; `ops_window.cpp` lists the readers of the ranked key position.
+  `slice_min()`/`slice_max()`, joins and `summarise()` sort strings themselves and don't use it.
 - Measured and dropped: a sort-merge join for sorted keys, and `distinct()` on sorted strings.
 - Tests set the thresholds with `gpu_sorted_min_rows()` and count the paths taken with
   `gpu_sorted_hits()`. `cuplyr.sorted_min_rows` sets them for a whole process.
@@ -1186,7 +1290,8 @@ would keep a GPU table alive.
   made non-negative first.
 - On 26.10 `cudf/ast/expressions.hpp` needs `<variant>` included before it.
 - `cudf::dictionary::encode()` gives its keys in order of first appearance, not sorted as its
-  header says.
+  header says; `text_rank()` sorts them itself. The indices are INT32 for any string column
+  (the row count is below 2^31, 64-bit offsets or not).
 - Device-side Thrust needs nvcc, which the build doesn't use.
 - A stream is a `cuda::stream_ref`. Only `cuplyr_mr.hpp` names `rmm::cuda_stream_view`.
 - A header that can't be found: look in `$CONDA_PREFIX/include/cudf` and at

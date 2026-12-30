@@ -16,13 +16,14 @@ namespace sorted_path {
 
 namespace {
 
-constexpr int kRoutes = 7;
-constexpr int kSites = 6;
+constexpr int kRoutes = 8;
+constexpr int kSites = 7;
 
 const char* const kRouteNames[kRoutes] = {
-    "arrange", "arrange_string", "window", "summarise", "distinct", "n_distinct", "collect_text"};
+    "arrange", "arrange_string", "window", "summarise", "distinct", "n_distinct", "collect_text",
+    "text_rank"};
 const char* const kSiteNames[kSites] = {
-    "arrange", "window", "summarise", "distinct", "n_distinct", "collect_text"};
+    "arrange", "window", "summarise", "distinct", "n_distinct", "collect_text", "text_rank"};
 
 // Below these many rows no check runs. The check is one launch and a host sync (~0.045 ms
 // end to end whatever the size: random data fails early), so a default is the size from which
@@ -35,6 +36,7 @@ std::array<std::atomic<int>, kRoutes> g_min_rows = {{
     {3000000},   // distinct
     {10000},     // n_distinct
     {50000},     // collect_text: rows from which collect() may encode a text column first
+    {10000},     // text_rank: the rank costs an encode and two sorts of the distinct strings
 }};
 
 std::atomic<long long> g_hits[kSites];

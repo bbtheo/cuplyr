@@ -1223,6 +1223,192 @@ test_that("perf: arrange_sorted_string_eager", {
   }, calibration = "kernel")
 })
 
+# --- text sort keys by rank (#409) -----------------------------------------------
+
+perf_text_df <- function(distinct, n = 1e6) {
+  set.seed(20261229)
+  data.frame(
+    g = sprintf("customer-%05d", sample.int(distinct, n, replace = TRUE)),
+    y = runif(n)
+  )
+}
+
+test_that("perf: arrange_text_rank_eager", {
+  skip_if_no_gpu()
+  gpu_df <- tbl_gpu(perf_text_df(5e4), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_rank_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: window_text_rank_eager", {
+  skip_if_no_gpu()
+  gpu_df <- dplyr::group_by(tbl_gpu(perf_text_df(5e4), lazy = FALSE), g)
+
+  expect_no_perf_regression("window_text_rank_eager", function() {
+    out <- dplyr::mutate(gpu_df, r = dplyr::row_number())
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# All distinct: the route's estimate says no, so this is the string sort plus the
+# estimate's own cost.
+test_that("perf: arrange_text_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  df <- data.frame(g = sprintf("customer-%07d", sample.int(1e6)), y = runif(1e6))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# A unique key before the text key: only a leading text key is ranked, so this is main's
+# string sort with no extra GPU work.
+test_that("perf: arrange_unique_then_text_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  df <- data.frame(id = sample.int(1e6),
+                   g = sprintf("customer-%05d", sample.int(5e4, 1e6, replace = TRUE)),
+                   y = runif(1e6))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_unique_then_text_eager", function() {
+    out <- dplyr::arrange(gpu_df, id, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# Mostly distinct text after a key of 1e4 values: ranking would sort 7.5e5 distinct strings
+# where the string sort compares only within groups of ~100 rows. Only a leading text key is
+# ranked, so this is main's string sort with no extra GPU work.
+test_that("perf: arrange_text_after_key_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, 7.5e5))
+  df <- data.frame(k = sample.int(1e4, 1e6, replace = TRUE),
+                   g = sample(c(pool, sample(pool, 2.5e5, replace = TRUE))))
+  gpu_df <- tbl_gpu(df, lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_after_key_eager", function() {
+    out <- dplyr::arrange(gpu_df, k, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# A quarter NA, every other value distinct: the estimate is held against the non-NA rows,
+# so this is the string sort plus the estimate's own cost.
+test_that("perf: arrange_text_na_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- rep(NA_character_, 1e6)
+  g[sample.int(1e6, 7.5e5)] <- sprintf("%08d", sample.int(1e8, 7.5e5))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e6)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_na_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# A small table, half NA and 75 % of the other values distinct: the string sort takes about
+# 3 ms, and ranking this key took 1.6 times as long. The estimate must turn it down.
+test_that("perf: arrange_text_small_distinct_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, 11250))
+  g <- rep(NA_character_, 3e4)
+  g[sample.int(3e4, 1.5e4)] <- sample(c(pool, sample(pool, 3750, replace = TRUE)))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(3e4)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_small_distinct_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# 95 % empty strings, the rest distinct: 5 % of the values are distinct, but the string sort
+# passes over "" cheaply (1.8 ms), and ranking this key took 2.5 times as long. The count of
+# empty strings must turn it down.
+test_that("perf: arrange_text_mostly_empty_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- character(2e5)
+  g[sample.int(2e5, 1e4)] <- sprintf("customer-account-%08d", sample.int(1e8, 1e4))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(2e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_mostly_empty_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# 4 byte codes, half NA: on 2e5 rows the string sort is as fast as a rank, so the key is
+# turned down by its length, before the estimate.
+test_that("perf: arrange_text_short_na_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- sprintf("%04d", sample.int(7000, 2e5, replace = TRUE))
+  g[sample.int(2e5, 1e5)] <- NA
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(2e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_short_na_eager", function() {
+    out <- dplyr::arrange(gpu_df, dplyr::desc(g), y)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+# A placeholder in most rows, the rest distinct 98 byte URLs: 5 % of the values are distinct,
+# but ranking these keys takes 3.4 and 2.1 times as long as the string sort (5.6 and 9 ms),
+# nearly all of it in the sort of the distinct strings. The check after the encode must turn
+# them down: "-" in 95 % of the rows here, a URL of 23 bytes in the next one.
+test_that("perf: arrange_text_placeholder_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- rep("-", 1e5)
+  g[sample.int(1e5, 5e3)] <- sprintf(
+    "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item=%08d",
+    sample.int(1e8, 5e3)
+  )
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_placeholder_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: arrange_text_long_placeholder_eager", {
+  skip_if_no_gpu()
+  set.seed(20261230)
+  g <- rep("https://www.google.com/", 99999)
+  g[sample.int(99999, 5400)] <- sprintf(
+    "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item=%08d",
+    sample.int(1e8, 5400)
+  )
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(99999)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_long_placeholder_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)
