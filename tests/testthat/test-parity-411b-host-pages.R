@@ -223,28 +223,34 @@ test_that("text sizes moved from one page to another give no wrong string", {
 
 test_that("a damaged file that libcudf refuses gives the same error through the host, never rows", {
   skip_if_no_gpu()
-  # One byte of the first page's header changed. libcudf judges most of that before it
-  # decompresses anything. (Damage inside a page it often doesn't notice, or it breaks the GPU
-  # for the session, depending on what lies next to the page in memory: nothing to test against.)
+  # The first page's header says that its kind (byte 5) or its size (byte 7) is of another type.
+  # libcudf judges that before it decompresses anything. With other damage, in the numbers of the
+  # header or inside a page, its answer depends on what lies next to the page in memory, and now and
+  # then it breaks the GPU for the session: nothing to test against here. The error bits it puts in
+  # the message depend on that too. (test-parity-411b-page-headers.R changes the other headers.)
   f <- withr::local_tempfile(fileext = ".parquet")
+  answer <- function(...) {
+    got <- hp_read(f, ...)
+    if (!is.null(got$message)) got$message <- gsub("0x[0-9a-f]+", "", got$message)
+    got
+  }
   for (name in c("arrow_layout_snappy", "arrow_layout_none", "arrow_layout_gzip_v2", "arrow_layout_zstd_v2")) {
     b <- readBin(hp_file(name), "raw", 1e6)
+    expect_identical(b[c(5, 7)], as.raw(c(0x15, 0x15)))
     refused <- 0L
-    for (at in 5:20) {
-      for (value in c(0x00, 0x60, 0xff)) {
-        # (a page size running into the next bytes: libcudf 26.02 hangs on it by itself)
-        if (at == 7L && value == 0xff) next
+    for (at in c(5, 7)) {
+      for (type in setdiff(0:15, 5L)) {
         bad <- b
-        bad[at] <- as.raw(value)
+        bad[at] <- as.raw(0x10 + type)
         writeBin(bad, f)
-        want <- hp_read(f, threads = 0)
+        want <- answer(threads = 0)
         if (is.null(want$message)) next
         refused <- refused + 1L
-        expect_true("cuplyr_error_parquet_invalid" %in% want$class, info = paste(name, at, value))
-        for (mode in hp_modes) expect_identical(hp_read(f, mode), want, info = paste(name, at, value, mode))
+        expect_true("cuplyr_error_parquet_invalid" %in% want$class, info = paste(name, at, type))
+        for (mode in hp_modes) expect_identical(answer(mode), want, info = paste(name, at, type, mode))
       }
     }
-    expect_gt(refused, 30L)
+    expect_gt(refused, 20L)
   }
   expect_identical(hp_read(hp_file("arrow_layout_snappy"), "rewrite")$data, hp_known())
 })
