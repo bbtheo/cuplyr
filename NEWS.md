@@ -559,9 +559,10 @@
   sort in about a fifth of the time. The row order is unchanged. Other text, and
   text columns after the first, sort as before, apart from a check that usually
   takes a fraction of a millisecond. Long text gets slower when its values are
-  all different (from 1,000 bytes, by just under 1 ms per 100 MB), and can take up
-  to a third longer when nearly half of the rows are `NA` and a few values fill
-  most of the others (#409).
+  all different (from 1,000 bytes, by just under 1 ms per 100 MB). A column took
+  up to 1.9 times as long when equally common values fill most of its rows and
+  thousands of longer ones that share a long start, such as links with a session
+  id, occur once (#409).
 
 ## Minor improvements and bug fixes
 

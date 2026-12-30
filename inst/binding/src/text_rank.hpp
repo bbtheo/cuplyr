@@ -58,9 +58,9 @@ namespace cuplyr {
 //    over NA and "" cheaply, while a rank costs the same on every row.
 // 2. With fewer than 225,000 filled rows it has at most 2,000 distinct strings (kSmallKey). When
 //    a few long values hold most of the rows, the string sort is quick there and a rank took up
-//    to 2.2 times as long, sorting the thousands of others. With fewer distinct strings, or
-//    more filled rows, such a key gains, or with many NA took up to 1.35 times as long.
-//    The limit also gives up text that repeats evenly, most of which would gain.
+//    to 2.2 times as long, sorting the thousands of others. The limit does not catch every
+//    such key: just inside it, or with a few more filled rows, one took up to 1.83 times as
+//    long. It also gives up text that repeats evenly, most of which would gain.
 // 3. It is not made of short codes with many NA (kShortText): below 300,000 rows a rank of
 //    those saves less than 1 ms, and near the first limit it took about 0.2 ms longer.
 // 4. Its distinct strings are on average at most 1.5 times as long as its filled rows

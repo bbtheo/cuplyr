@@ -844,16 +844,22 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
     bytes, 3.3 ms become 4.4.
   - The check does not see frequent values about as long as the others, and `kSmallKey` turns down
     most such keys, not all. Beside distinct URLs, which have a long common start, frequent values
-    without that start are cheap for the string sort. With 45 % `NA` such a key still loses just
-    inside the limit, more the longer the text (20 frequent values, `arrange()`):
+    without that start are cheap for the string sort. Such a key can still lose just inside the
+    2,000 values, and from 225,000 filled rows to about 400,000. It loses most when 20
+    to 2,000 about equally common values, two thirds as long as the others, hold most of the rows
+    (`arrange()`, string sort to ranked, by the length of the values that occur once):
 
-    | rows, distinct values | 60 bytes | 98 | 200 | 400 | 1,000 |
-    |---|---|---|---|---|---|
-    | 50,000, 1,900 | 4.6 to 5.2 ms | 7.6 to 8.7 | 13 to 17 | 24 to 33 | 63 to 82 |
-    | 409,000, 10,000 | 11.5 to 12.9 ms | 18.5 to 21.8 | 37 to 45 | 75 to 91 | |
+    | rows, `NA`, distinct values | 98 bytes | 200 | 400 | 1,000 |
+    |---|---|---|---|---|
+    | 50,000, 45 %, 1,900 | 5.2 to 8.2 ms | 9.9 to 16.5 | 18.3 to 32.0 | 42 to 71 |
+    | 226,000, none, 10,000 | 11.8 to 21.1 ms | 21.9 to 40.1 | 58.6 to 90.4 | |
+    | 411,000, 45 %, 10,000 | 11.7 to 20.0 | 24.7 to 44.3 | | |
 
-    That is up to 1.35x. With 1,500 distinct values at 50,000 rows it is at most 1.04x, and without
-    `NA` such keys gained at every size timed. As a window's key it is up to 1.12x (98 bytes).
+    The worst is 1.83x, and 32 ms; larger ones may exist. As a window's key it is up to 1.67x. With
+    20 frequent values as long as the others it was up to 1.35x, and only with many `NA`. With
+    frequencies of 1/rank the worst was 1.28x (412,000 SQL statements, 45 % `NA`: 62 to 79 ms). At
+    1e6 rows these keys gain. No perf test has this shape. The time goes into libcudf's sort of
+    the distinct strings, which is slow for long strings with a common start.
   - Gains `kSmallKey` gives up, for text that repeats evenly: 1e5 rows of 7,000 values take 5.8 ms
     with 25 bytes, ranked 4.1, and 9.9 with 200 bytes, ranked 1.6; 220,000 rows of 2,200 98-byte
     URLs take 53, ranked 10.6.
