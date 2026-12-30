@@ -1329,9 +1329,10 @@ test_that("perf: arrange_text_short_na_eager", {
   }, calibration = "kernel")
 })
 
-# 95 % "-", the rest distinct 98 byte URLs: 5 % of the values are distinct, but ranking this
-# key took 3.4 times as long as the string sort (5.6 ms), nearly all of it in the sort of the
-# distinct strings. The check after the encode must turn it down.
+# A placeholder in most rows, the rest distinct 98 byte URLs: 5 % of the values are distinct,
+# but ranking these keys takes 3.4 and 2.1 times as long as the string sort (5.6 and 9 ms),
+# nearly all of it in the sort of the distinct strings. The check after the encode must turn
+# them down: "-" in 95 % of the rows here, a URL of 23 bytes in the next one.
 test_that("perf: arrange_text_placeholder_eager", {
   skip_if_no_gpu()
   set.seed(20261229)
@@ -1343,6 +1344,23 @@ test_that("perf: arrange_text_placeholder_eager", {
   gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e5)), lazy = FALSE)
 
   expect_no_perf_regression("arrange_text_placeholder_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
+test_that("perf: arrange_text_long_placeholder_eager", {
+  skip_if_no_gpu()
+  set.seed(20261230)
+  g <- rep("https://www.google.com/", 99999)
+  g[sample.int(99999, 5400)] <- sprintf(
+    "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item=%08d",
+    sample.int(1e8, 5400)
+  )
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(99999)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_long_placeholder_eager", function() {
     out <- dplyr::arrange(gpu_df, g)
     gpu_sync()
     out

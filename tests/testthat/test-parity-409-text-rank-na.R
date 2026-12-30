@@ -10,9 +10,9 @@
 # values allowed steps up with the row count and down with the rows that are NA or ""
 # (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
 # passes over such rows cheaply. Below 300,000 rows short codes with many NA are not ranked
-# either (kShortText). At any size a key is not ranked when its distinct strings hold
-# much of its text and are far longer than its average row (kHeavyText): that is what a
-# placeholder such as "-" in most rows looks like.
+# either (kShortText). At any size a key is not ranked when its distinct strings are on
+# average more than 1.5 times as long as its rows that are neither NA nor ""
+# (kLongerDistinct): that is what a short placeholder such as "-" in many rows looks like.
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -230,63 +230,84 @@ test_that("the limits read text with 64-bit offsets", {
   t409na_expect_key(t409na_codes(20000L, 0.3, 5L), 1, "5 bytes")
 })
 
-# `word` in a share `share` of `n` rows; of the others a share `distinct` is distinct text, a
-# number of 8 digits after `start`.
-t409na_placeholder <- function(n, share, distinct, word = "-", start = "customer-account-", seed = 4096) {
+# `n` rows, a share `na` of them NA and a share `blank` "". Of the others nine tenths hold a
+# placeholder of `bytes` bytes, and the rest text of 25 bytes, a third of it distinct.
+t409na_placeholder <- function(n, bytes, na = 0, blank = 0, seed = 4096) {
   withr::local_seed(seed)
-  k <- round(n * (1 - share))
-  pool <- sprintf("%s%08d", start, sample.int(1e8, round(k * distinct)))
-  g <- rep(word, n)
-  g[sample.int(n, k)] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  rows <- sample.int(n)
+  k <- round(0.1 * n * (1 - na - blank))
+  pool <- sprintf("customer-account-%08d", sample.int(1e8, round(k / 3)))
+  g <- rep(strrep("-", bytes), n)
+  g[rows[seq_len(k)]] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  empty <- rows[k + seq_len(round(n * (na + blank)))]
+  g[empty] <- rep(c(NA, ""), c(round(n * na), length(empty) - round(n * na)))
   tibble::tibble(i = seq_len(n), g = g)
 }
 
-test_that("a placeholder: how much of the text the distinct strings may hold", {
+# The distinct strings average 25 bytes. A placeholder of 16 bytes makes the average row 16.9
+# (1.48 times), one of 15 bytes 16 (1.56 times).
+t409na_expect_both_sides <- function(n, na = 0, blank = 0) {
+  what <- sprintf("%d rows, %g NA, %g blank", n, na, blank)
+  t409na_expect_key(t409na_placeholder(n, 16L, na, blank), 1, paste("1.48 times,", what))
+  t409na_expect_key(t409na_placeholder(n, 15L, na, blank), 0, paste("1.56 times,", what))
+}
+
+test_that("distinct strings over 1.5 times as long as the average row keep the string sort", {
   skip_if_no_gpu()
   t409na_force()
   gpu_sorted_min_rows(c(text_rank = 10000L))
-  # each key passes the limit on distinct values, and its distinct strings are 7 times as
-  # long as its average row (25 bytes, 3.4); they hold 0.74 * `distinct` of the text
-  expect_share <- function(n, distinct, hits) {
-    t409na_expect_key(t409na_placeholder(n, 0.9, distinct), hits, sprintf("%d rows, %g distinct", n, distinct))
-  }
-  # a fifth of the text below 100,000 rows
-  expect_share(20000L, 0.2, 1)
-  expect_share(20000L, 0.4, 0)
-  # a twentieth from there
-  expect_share(90000L, 0.12, 1)
-  expect_share(110000L, 0.12, 0)
-  expect_share(110000L, 0.04, 1)
-  expect_share(260000L, 0.12, 0)
-  expect_share(260000L, 0.04, 1)
-  expect_share(520000L, 0.6, 0)
-  # threshold 0 skips the limit
+  # at any size
+  for (n in c(10000L, 110000L, 260000L, 520000L)) t409na_expect_both_sides(n)
+  # the length of the strings themselves does not matter: 8 bytes beside "-"
+  short <- t409na_placeholder(20000L, 1L)
+  short$g <- sub("customer-account-", "", short$g, fixed = TRUE)
+  t409na_expect_key(short, 0, "8 bytes")
+  # threshold 0 skips the check
   gpu_sorted_min_rows(c(text_rank = 0L))
-  expect_share(20000L, 0.4, 1)
+  t409na_expect_key(t409na_placeholder(20000L, 1L), 1, "threshold 0")
 })
 
-test_that("a placeholder: how much longer than the average row the distinct strings may be", {
+test_that("rows that are NA or empty are left out of the average row", {
   skip_if_no_gpu()
   t409na_force()
   gpu_sorted_min_rows(c(text_rank = 10000L))
-  # below 250,000 rows twice as long: a placeholder of 17 bytes beside text of 25, and of 7
-  t409na_expect_key(t409na_placeholder(110000L, 0.9, 0.65, "not available yet"), 1, "1.4 times")
-  t409na_expect_key(t409na_placeholder(110000L, 0.9, 0.65, "not set"), 0, "2.8 times")
-  # from there six times: four fifths "-", and nine tenths
-  t409na_expect_key(t409na_placeholder(240000L, 0.8, 0.3), 0, "4.3 times, 240,000 rows")
-  t409na_expect_key(t409na_placeholder(260000L, 0.8, 0.3), 1, "4.3 times, 260,000 rows")
-  t409na_expect_key(t409na_placeholder(260000L, 0.9, 0.6), 0, "7.4 times, 260,000 rows")
-  t409na_expect_key(t409na_placeholder(520000L, 0.8, 1), 1, "4.3 times, 520,000 rows")
-  # strings of 8 bytes sort fast enough, 9 bytes do not
-  t409na_expect_key(t409na_placeholder(20000L, 0.95, 1, start = ""), 1, "8 bytes")
-  t409na_expect_key(t409na_placeholder(20000L, 0.95, 1, start = "x"), 0, "9 bytes")
+  # (counted as rows without text, they would put both keys at about 2.7 times)
+  t409na_expect_both_sides(20000L, na = 0.45)
+  t409na_expect_both_sides(20000L, blank = 0.45)
+  t409na_expect_both_sides(20000L, na = 0.2, blank = 0.25)
 })
 
-test_that("a placeholder is judged by its bytes with 64-bit offsets too", {
+test_that("names of 5 to 30 characters are ranked when a few of them are most of the rows", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # 200 names, each as frequent as 1 / its rank
+  names_by_rank <- function(bytes) {
+    withr::local_seed(4100)
+    pool <- substr(sprintf("%03d%s", sample.int(200L), strrep("n", 30L)), 1L, bytes)
+    freq <- 1 / seq_along(pool)
+    d <- tibble::tibble(i = 1:20000, g = sample(pool, 20000L, TRUE, prob = freq))
+    list(d = d, times = mean(nchar(unique(d$g))) / mean(nchar(d$g)))
+  }
+  # the top five short, the others 10 to 30 characters: 1.3 times
+  mixed <- names_by_rank(c(5L, 5L, 10L, 10L, 20L, rep(c(10L, 20L, 30L), 65L)))
+  expect_gt(mixed$times, 1.2)
+  expect_lt(mixed$times, 1.5)
+  t409na_expect_key(mixed$d, 1, "lengths mixed")
+  # the frequent ones the short ones throughout: they gain too, and are given up
+  short_first <- names_by_rank(rep(c(5L, 10L, 20L, 30L), each = 50L))
+  expect_gt(short_first$times, 1.5)
+  t409na_expect_key(short_first$d, 0, "short names first")
+})
+
+test_that("the average lengths are right with 64-bit offsets", {
   skip_if_no_gpu()
   t409na_force()
   gpu_sorted_min_rows(c(text_rank = 10000L))
   withr::local_envvar(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1")
-  t409na_expect_key(t409na_placeholder(20000L, 0.9, 0.2), 1, "a seventh of the text")
-  t409na_expect_key(t409na_placeholder(20000L, 0.9, 0.4), 0, "three tenths of the text")
+  for (blank in c(0, 0.4)) for (bytes in c(16L, 15L)) {
+    d <- t409na_placeholder(20000L, bytes, blank = blank)
+    expect_identical(gpu_string_offsets_width(unclass(tbl_gpu(d, lazy = FALSE))$ptr, 1L), 64L)
+    t409na_expect_key(d, if (bytes == 16L) 1 else 0, sprintf("%d bytes, %g blank", bytes, blank))
+  }
 })

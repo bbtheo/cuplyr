@@ -564,10 +564,15 @@
   order). How often the values must repeat depends on the table: about 13 times
   each on average on a small one, while from 500,000 rows on twice is usually
   enough. Text that repeats less keeps the string sort, and so does text that is
-  `NA` or `""` in more than half of the rows, or mostly a placeholder such as
-  `"-"` beside long values that hardly repeat. Long text (1,000 bytes or more)
-  whose values are all different sorts more slowly than before, by up to about
-  2 ms (#409).
+  `NA` or `""` in more than half of the rows, or whose frequent values are much
+  shorter than the others, such as `"-"` in many rows beside long URLs. Finding
+  that out takes a few tenths of a millisecond, at 1e6 rows up to 2 ms. Two
+  kinds of text sort more slowly than before: long text (1,000 bytes or more)
+  whose values are all different, by just under 1 ms per 100 MB, and tables of
+  about 50,000 to 400,000 rows where a few long values are very frequent beside
+  thousands of different ones that are as long and start alike, such as URLs. The
+  latter can take up to 1.6 times as long, or 2.3 times when many rows are `NA`
+  (#409).
 
 ## Minor improvements and bug fixes
 
