@@ -12,6 +12,7 @@
 parquet_state <- new.env(parent = emptyenv())
 parquet_state$slice_bytes <- 256 * 2^20
 parquet_state$walk <- TRUE
+parquet_state$host_pages <- "rule"
 
 # -----------------------------------------------------------------------------
 # Errors
@@ -177,6 +178,19 @@ parquet_footer_walk <- function(on) {
 # returns the counts so far and sets them to 0.
 parquet_footer_counts <- function(reset = FALSE) {
   gpu_parquet_counts(isTRUE(reset))
+}
+
+# Test hook: which column chunks of a read are decompressed on the host
+# (`cuplyr.parquet_host_threads` above 0). "rule" (the default): those estimated to be
+# faster there; "all" and "rewrite": every chunk with a codec the host has. With an
+# argument, sets it and returns the old value.
+parquet_host_pages <- function(mode) {
+  old <- parquet_state$host_pages
+  if (missing(mode)) {
+    return(old)
+  }
+  parquet_state$host_pages <- match.arg(mode, c("rule", "all", "rewrite"))
+  invisible(old)
 }
 
 parquet_check_names <- function(info, p) {
@@ -503,6 +517,21 @@ parquet_diff <- function(want, got) {
 #' or "all missing" with no bounds for a row group that holds values) can't be
 #' detected from the footer.
 #'
+#' ## Decompression
+#' A GPU decompresses many small pages fast and a large one slowly, and files
+#' written by DuckDB or arrow often have large ones. So up to four CPU threads
+#' decompress the snappy, gzip and zstd column chunks for which that is
+#' estimated to be faster, and the GPU the others. The values are the same.
+#' `options(cuplyr.parquet_host_threads = )` sets the number of threads, and 0
+#' leaves the work to the GPU. The threads keep 2.5 MB of memory each between
+#' reads.
+#'
+#' libcudf decompresses only the first member of a gzip page made of several, and
+#' only the first frame of such a zstd page. Column chunks with such pages are
+#' always decompressed on the CPU, whatever the option says. If one of these
+#' pages doesn't give the size its header names, the read fails with
+#' `cuplyr_error_parquet_invalid`.
+#'
 #' ## Previews
 #' `print()` and `glimpse()` of a table that is a bare scan (or only `select()`s
 #' and `rename()`s of one) read just the first rows of the file, which libcudf
@@ -701,9 +730,11 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   limit <- scan$limit %||% -1
   atoms <- unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
   pushed <- vapply(scan$predicates, function(p) p$text, character(1))
+  threads <- cuplyr_opt("parquet_host_threads")
+  host_pages <- if (parquet_state$host_pages == "rule") "rule" else "all"
   ptr <- tryCatch(
     gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
-                     ftypes, stats_bad),
+                     ftypes, stats_bad, threads, host_pages),
     error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
   )
   parquet_raise_read_issues(ptr, cols, paths)
@@ -711,8 +742,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   total <- attr(ptr, "row_groups_total", exact = TRUE)
   after <- attr(ptr, "row_groups_after_stats", exact = TRUE)
   bloom <- attr(ptr, "row_groups_after_bloom", exact = TRUE)
-  for (a in c("rows_read", "row_groups_total", "row_groups_after_stats", "row_groups_after_bloom", "lossy",
-              "u64_over", "dec_over", "bad_factor")) {
+  host_chunks <- attr(ptr, "host_chunks", exact = TRUE)
+  for (a in c("rows_read", "row_groups_total", "row_groups_after_stats", "row_groups_after_bloom", "host_chunks",
+              "lossy", "u64_over", "dec_over", "bad_factor")) {
     attr(ptr, a) <- NULL
   }
 
@@ -723,7 +755,10 @@ lower_scan <- function(scan, schema, probe = TRUE) {
     rows_read = rows,
     row_groups_total = total,
     row_groups_after_stats = after,
-    row_groups_after_bloom = bloom
+    row_groups_after_bloom = bloom,
+    # column chunks decompressed on the host, and how many of them were text it rewrote
+    host_chunks = host_chunks,
+    host_text = 0L
   )
   ptr
 }

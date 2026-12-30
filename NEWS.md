@@ -548,12 +548,29 @@
   and text sizes in a page index that don't add up to the footer's total are
   ignored; before, they broke the GPU or gave a wrong string (#411, #301).
 
+* `read_parquet_gpu()` reads files with large pages faster, as DuckDB and arrow
+  write them: up to four CPU threads decompress the snappy, gzip and zstd column
+  chunks that a GPU is slow at. On an RTX 5070 a DuckDB file of seven columns
+  and 1e6 rows reads in about 10 ms instead of 16, and the same file with gzip in
+  28 instead of 79; files whose pages suit the GPU take the time they took. The
+  new option `cuplyr.parquet_host_threads` sets the number of threads (0 to 16;
+  0 leaves the work to the GPU). The text sizes per page that a page index can
+  hold are no longer used with libcudf 26.10: sizes moved from one page to
+  another gave wrong strings (#411).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
   condition once (#109).
 
 ## Minor improvements and bug fixes
+
+* `read_parquet_gpu()` gives the right values for a file whose gzip pages hold
+  several gzip members, or whose zstd pages hold several frames. libcudf
+  decompresses only the first of them, so the rest of such a page was arbitrary,
+  without an error. These column chunks are now decompressed on the CPU. A page
+  whose members don't give the size in its header is a
+  `cuplyr_error_parquet_invalid` that names the file (#424).
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
   the result (a string with an embedded NUL byte, R out of memory) or that you

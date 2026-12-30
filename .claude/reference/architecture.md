@@ -278,6 +278,8 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 | `type_names.hpp`, `column_utils.hpp`, `cuda_utils.hpp` | the type strings of `schema$types`; host-side questions about a column; checked CUDA calls |
 | `transfer_io.cpp`, `transfer_staging.*`, `r_strings.hpp`, `r_to_column.hpp` | upload and collect |
 | `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp`, `io_common.hpp` | file readers, the footer check, what the readers share |
+| `parquet_host_pages.*`, `parquet_pages.hpp`, `parquet_snappy.hpp` | decompressing Parquet pages on the host: which chunks, the threads, the page headers |
+| `r_unwind.hpp` | `UnwindToken`: R calls that can jump out of C++ |
 | `sorted_path.*` | the sorted fast paths |
 | `memory_resource.cpp`, `cuplyr_mr.hpp`, `gpu_scope.cpp` | the memory resource, its RMM shims, release scopes |
 | `cuplyr_compat.hpp` | every difference between libcudf 26.02 and 26.10 |
@@ -824,13 +826,34 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   index), and a bad one of any other column is dropped from the metadata libcudf gets.
   Two things that a valid file can have are dropped whether the column is read or not: the index of
   a chunk without pages in a row group without rows (libcudf takes the first page of the empty
-  list), and the text sizes per page (`unencoded_byte_array_data_bytes`) unless none is negative
-  and they add up to the chunk's total in the footer's `size_statistics`, because libcudf sizes its
-  text buffer by them. Without them 26.10 works the sizes of those pages out itself and 26.02 goes
-  by the page headers for the whole read; a file with sizes but no total pays for that. Sizes moved
-  between pages under the right total are not seen.
+  list), and the text sizes per page (`unencoded_byte_array_data_bytes`), because libcudf sizes its
+  text buffer by them. 26.10 works the sizes out itself, so there they are always dropped. 26.02
+  would go by the page headers for the whole read, so there they stay if none is negative and they
+  add up to the chunk's total in the footer's `size_statistics`; sizes moved between pages under the
+  right total are not seen.
   `null_pages`, `min_values` and `max_values` are not checked: only libcudf's experimental hybrid
   scan reads them. That is so in 26.02 and 26.10; look again when libcudf changes.
+- **Host decompression** (`parquet_host_pages.cpp`). The GPU gives a page one thread block, so a read
+  takes at least as long as its largest page. `parquet_host_plan()` picks column chunks for the
+  host, gives each an offset past the end of the file and the codec UNCOMPRESSED in the footer struct
+  libcudf gets, and wraps the sources in `HostSource`, which makes those bytes when libcudf asks for
+  them: up to `cuplyr.parquet_host_threads` threads decompress runs of pages into pinned slots
+  (two of 1.25 MB per thread, kept between reads). A thread runs no R API and throws nothing; the
+  first error is rethrown on the calling thread, after every copy that is under way has ended.
+  - *Which chunks* (`pick_faster()`, `cost_of()`): estimated costs per codec, fitted on two cards and
+    scaled by clock and number of units. Refit with `parquet_host_pages("all")` against the option
+    at 0; a wrong choice for the host is the worse mistake.
+  - *Which chunks must go* (`needs_host()`): libcudf decompresses only the first member of a gzip
+    page and the first frame of a zstd page, and says nothing. Every page of a gzip or zstd chunk that
+    is left to libcudf is looked at, whatever the option says, after libcudf has read the bytes
+    and before it decompresses them (looking first made a cold file wait for the disk twice). A
+    hit throws `HostPagesNeeded`, and the read starts again with those chunks on the host.
+  - *Errors* (`read_files()`): whatever the host refuses is read again by libcudf alone, from new
+    footers, so that a bad file has libcudf's error. Only a page that had to come this way is an
+    error of its own. A path that no longer names the file libcudf parsed counts as refused.
+  - `parquet_pages.hpp` and `parquet_snappy.hpp` read untrusted bytes. They need neither libcudf nor
+    R, so they can run under a sanitizer on their own: do that after changing them.
+  - `parquet_last_read()$host_chunks` is the number of chunks the host took.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
   type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are
@@ -1026,6 +1049,8 @@ switches, which are read only by the load that creates the resource.
   3. **A region holds R's own calls and plain loops only**: nothing that throws (`check_cuda`, `new`,
      `std::vector::insert`, `Rcpp::stop`) and nothing with a destructor. Work that can throw is done
      before the region (the carry of a string spanning chunks, the check for a string past R's limit).
+     `UnwindToken` is in `r_unwind.hpp`; `gpu_parquet_read()` follows the same rules (its pointer is
+     made before there is any device memory, the notes on it in one region).
   4. **Exports are `// [[Rcpp::export(rng = false)]]`**: the generated `RNGScope` raises a counter
      inside Rcpp, shared by every Rcpp package, which a skipped destructor leaves raised.
   The error the user sees is R's own, unchanged. **Any R allocation can jump**, with an error (out of

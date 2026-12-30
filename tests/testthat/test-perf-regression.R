@@ -665,6 +665,28 @@ test_that("perf: parquet_read_files50", {
   }, calibration = "kernel")
 })
 
+# An eager read of a DuckDB file: one page per column and row group, which the host decompresses
+# (#411).
+test_that("perf: parquet_read_duckdb", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  skip_if_not_installed("duckdb")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  DBI::dbExecute(con, sprintf("
+    COPY (SELECT i::INTEGER AS id, (hash(i) %% 1000000)::INTEGER AS k, (hash(i + 1) %% 100000000) / 10000.0::DOUBLE AS x,
+                 sqrt(i) AS y, 'grp' || (hash(i + 2) %% 500) AS g, DATE '2020-01-01' + (hash(i + 3) %% 1500)::INTEGER AS day,
+                 hash(i + 4) %% 2 = 0 AS flag
+          FROM range(1000000) r(i)) TO '%s' (FORMAT parquet)", path))
+  expect_identical(dim(read_parquet_gpu(path, lazy = FALSE)), c(1000000L, 7L))
+  expect_gt(parquet_last_read()$host_chunks, 0L)
+
+  expect_no_perf_regression("parquet_read_duckdb", function() {
+    read_parquet_gpu(path, lazy = FALSE)
+  }, calibration = "kernel")
+})
+
 # The whole read: the header and the type guess (one parse of the file as text), the
 # typed read, the conversions to the types readr gives, and collect().
 test_that("perf: csv_read", {

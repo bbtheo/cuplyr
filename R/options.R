@@ -144,6 +144,11 @@ opt_parse_release <- function(x, env = FALSE) {
   if (is.numeric(x) || is.character(x)) opt_parse_bytes(x) else cuplyr_invalid
 }
 
+# A number of threads: a whole number from 0 to 16 (cuplyr.parquet_host_threads).
+opt_parse_threads <- function(x, env = FALSE) {
+  if (is.numeric(x) && length(x) == 1L && is.finite(x) && x == floor(x) && x >= 0 && x <= 16) x else cuplyr_invalid
+}
+
 # TRUE or FALSE, nothing else (cuplyr.parquet_pushdown).
 opt_parse_flag <- function(x, env = FALSE) {
   if (isTRUE(x) || isFALSE(x)) x else cuplyr_invalid
@@ -256,6 +261,12 @@ cuplyr_option_registry <- list(
     "Set FALSE to read Parquet files without projection and predicate pushdown.",
     "TRUE or FALSE",
     default_label = "the default (on)"
+  ),
+  parquet_host_threads = opt_new(
+    "parquet_host_threads", 4, NA_character_,
+    opt_parse_threads, opt_unset_null,
+    "Most CPU threads that decompress Parquet pages where that is faster than on the GPU (0: none).",
+    "a whole number from 0 to 16"
   ),
   roll_median = opt_new(
     "roll_median", "exact", "CUPLYR_ROLL_MEDIAN",
@@ -532,6 +543,10 @@ opt_render <- function(x) {
 #' * `cuplyr.parquet_pushdown`: `TRUE` (the default) or `FALSE`. `FALSE` reads
 #'   Parquet files without projection and predicate pushdown. See
 #'   [read_parquet_gpu()].
+#' * `cuplyr.parquet_host_threads`: the most CPU threads that decompress the
+#'   pages of a Parquet file where that is faster than on the GPU, a whole
+#'   number from 0 (leave it to the GPU) to 16. The default is 4. See
+#'   [read_parquet_gpu()].
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].
 #'
@@ -605,6 +620,7 @@ opt_render <- function(x) {
 #' @aliases cuplyr.release_threshold cuplyr.roll_median cuplyr.roll_path
 #' @aliases cuplyr.check_schema_cache cuplyr.parquet_pushdown cuplyr.topk_path
 #' @aliases cuplyr.install_lock_timeout cuplyr.sorted_min_rows
+#' @aliases cuplyr.parquet_host_threads
 NULL
 
 #' @rdname cuplyr-options

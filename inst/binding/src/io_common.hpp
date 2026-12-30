@@ -28,10 +28,12 @@ inline void kvikio_defaults() {
     std::call_once(once, [] { setenv("KVIKIO_COMPAT_MODE", "ON", 0); });
 }
 
-inline std::vector<std::string> utf8_vector(const Rcpp::CharacterVector& x) {
+inline std::vector<std::string> utf8_vector(SEXP x) {
+    if (TYPEOF(x) != STRSXP) Rcpp::stop("expected a character vector");
     std::vector<std::string> out;
-    out.reserve(x.size());
-    for (R_xlen_t i = 0; i < x.size(); ++i) out.push_back(r_string_utf8(STRING_ELT(x, i)));
+    const R_xlen_t n = Rf_xlength(x);
+    out.reserve(static_cast<size_t>(n));
+    for (R_xlen_t i = 0; i < n; ++i) out.push_back(r_string_utf8(STRING_ELT(x, i)));
     return out;
 }
 
