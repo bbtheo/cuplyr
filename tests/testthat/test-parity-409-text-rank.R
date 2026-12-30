@@ -14,9 +14,10 @@
 # group key, or an ungrouped window's first order key. A text key after another key
 # keeps the string sort, which then compares it only within the earlier keys' ties
 # (a maintainers' decision: ranking it there was slower than main in many cases).
-# From the row threshold on, a leading key keeps the string sort when fewer than 20 %
-# of its rows have a value, or when its estimated distinct values are more than 80 %
-# of the rows that have one.
+# From the row threshold on, a leading key keeps the string sort when more than half of
+# its rows are NA or "", when too many of its other values are distinct (the share allowed
+# grows with the rows), or when its text is very long (a maintainers' decision: it cost
+# more than it gained). Text of common lengths, up to 200 bytes, is not "very long".
 
 # The default thresholds of the routes these tests assert on, whatever the process
 # set (the sorted0 shard sets them all to 0), until the caller returns.
@@ -148,7 +149,7 @@ test_that("the distinct limit: mostly repeated text is ranked, mostly distinct t
   expect_equal(p16_both(low, function(x) arrange(x, desc(g), y), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(high, function(x) arrange(x, desc(g), y), "text_rank"), c(eager = 0, lazy = 0))
   # Near the limit the estimate may go either way; the order may not
-  for (share in c(0.75, 0.8, 0.85)) {
+  for (share in c(0.07, 0.075, 0.08)) {
     near <- t409_share(20000L, share, seed = 7)
     expect_same_as_dplyr(near, function(x) arrange(x, g))
     expect_same_as_dplyr(near, function(x) arrange(x, desc(g), i))
@@ -272,10 +273,66 @@ test_that("all-NA, constant, one-value and empty-string text keys", {
   old <- gpu_sorted_min_rows(c(text_rank = 0L))
   expect_equal(p16_both(one_value, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(one_value, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
-  gpu_sorted_min_rows(old)
   expect_equal(p16_both(blanks, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
   expect_equal(p16_both(blanks, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+  gpu_sorted_min_rows(old)
+  # half "" and a quarter NA: the string sort passes over both
+  expect_equal(p16_both(blanks, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
   expect_same_as_dplyr(tibble::tibble(i = integer(), g = character()), function(x) arrange(x, g))
+})
+
+test_that("text that is mostly empty strings is not ranked", {
+  skip_if_no_gpu()
+  t409_defaults()
+  # Few of the values are distinct only because "" repeats; the string sort passes over
+  # "" as cheaply as over NA, and a rank still costs the same on every row.
+  blank <- function(share, distinct, na = 0) {
+    withr::local_seed(4095)
+    n <- 20000L
+    filled <- sample.int(n, round(n * (1 - share - na)))
+    g <- rep("", n)
+    g[filled] <- sprintf("customer-account-%08d",
+                         sample.int(round(length(filled) * distinct), length(filled), TRUE))
+    if (distinct == 1) g[filled] <- sprintf("customer-account-%08d", sample.int(1e8, length(filled)))
+    g[sample(setdiff(seq_len(n), filled), round(n * na))] <- NA
+    tibble::tibble(i = seq_len(n), g = g)
+  }
+  number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
+  for (d in list(blank(0.95, 1), blank(0.6, 0.02), blank(0.4, 0.02, na = 0.3))) {
+    expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+    expect_equal(p16_both(d, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 0, lazy = 0))
+    expect_equal(p16_both(d, number, "text_rank"), c(eager = 0, lazy = 0))
+  }
+  # a few empty strings among values that repeat a lot change nothing
+  few <- blank(0.2, 0.02)
+  expect_equal(p16_both(few, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(few, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1))
+  t409_ranked(p16_both(few, number, "text_rank"))
+  # at threshold 0 the limit is off: "" is a value like any other, NA after it
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  mixed <- blank(0.4, 0.02, na = 0.3)
+  expect_equal(p16_both(mixed, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  expect_equal(p16_both(mixed, function(x) arrange(x, desc(g)), "text_rank"), c(eager = 1, lazy = 1))
+})
+
+test_that("very long text is not ranked, text of 200 bytes is", {
+  skip_if_no_gpu()
+  t409_defaults()
+  text <- function(bytes, n = 10000L) {
+    withr::local_seed(4096)
+    pool <- paste0(strrep("x", bytes - 8L), sprintf("%08d", sample.int(1e8, 50L)))
+    tibble::tibble(i = seq_len(n), g = sample(pool, n, TRUE))
+  }
+  number <- function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number()))
+  long <- text(4000L)
+  expect_equal(p16_both(long, function(x) arrange(x, g), "text_rank"), c(eager = 0, lazy = 0))
+  expect_equal(p16_both(long, number, "text_rank"), c(eager = 0, lazy = 0))
+  usual <- text(200L)
+  expect_equal(p16_both(usual, function(x) arrange(x, g), "text_rank"), c(eager = 1, lazy = 1))
+  t409_ranked(p16_both(usual, number, "text_rank"))
+  # threshold 0 skips this limit too
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  expect_equal(p16_both(long, function(x) arrange(x, desc(g), i), "text_rank"), c(eager = 1, lazy = 1))
 })
 
 test_that("text already in order skips the sort before any rank is made", {
