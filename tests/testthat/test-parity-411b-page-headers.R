@@ -36,6 +36,8 @@ pd_header <- function(b, at) {
 
 test_that("no change of a text page's header gives rows where libcudf refuses it", {
   skip_if_no_gpu()
+  skip_if(startsWith(as.character(cuplyr_build_versions()[["libcudf"]]), "26.02"),
+          "libcudf 26.02 takes indices for the lengths of strings and breaks the GPU")
   f <- withr::local_tempfile(fileext = ".parquet")
   for (name in c("arrow_layout_snappy", "arrow_layout_none", "arrow_layout_gzip_v2", "arrow_layout_zstd_v2")) {
     b <- ph_bytes(name)

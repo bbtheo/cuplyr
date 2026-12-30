@@ -914,7 +914,10 @@ public:
     HostSource(std::shared_ptr<HostPages> work, std::unique_ptr<cudf::io::datasource> file, const File& f, Part chunks, Part looks, size_t size)
         : work_(std::move(work)), file_(std::move(file)), f_(f), chunks_(chunks), looks_(looks), size_(size) {}
 
-    ~HostSource() override { work_->passing.wait(); }  // (when libcudf stopped after asking, a read of file_ may be under way)
+    ~HostSource() override {  // (when libcudf stopped after asking, reads of file_ may be under way)
+        work_->passing.wait();
+        for (auto& f : work_->own) f.wait();
+    }
     HostSource(const HostSource&) = delete;
     HostSource& operator=(const HostSource&) = delete;
 
