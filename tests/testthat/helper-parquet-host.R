@@ -26,9 +26,11 @@ ph_data <- function(...) {
   got$data %||% got$class
 }
 
-# Its columns or its error, without the counts: what must not depend on the mode or the threads.
+# Its columns or its error, without the counts: what must not depend on the mode or the threads. (The error
+# bits that libcudf puts in some messages do depend on what it read before: they are left out.)
 ph_answer <- function(...) {
   got <- ph_read(...)
+  if (!is.null(got$message)) got$message <- sub("0x[0-9a-f]+", "", got$message)
   got[setdiff(names(got), c("chunks", "text"))]
 }
 
