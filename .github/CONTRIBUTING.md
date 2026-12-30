@@ -187,7 +187,8 @@ splits it over several that run at once under the same GPU lock. It still takes
   in a fresh process. A file belongs there when its result depends on what else
   is running: it asserts a wall-clock time or an amount of GPU memory, needs
   gigabytes free, or reads the memory-resource configuration of its process.
-  Add it with a comment saying why. A file that passes only in a particular
+  So does a file that gives libcudf damaged files: that can cost the process its
+  GPU, and every later test with it. Add it with a comment saying why. A file that passes only in a particular
   order has a bug to fix instead.
 - **Memory.** The parallel shards use a smaller memory pool than a normal
   session. Only the serial files run under the configuration users get. A test
