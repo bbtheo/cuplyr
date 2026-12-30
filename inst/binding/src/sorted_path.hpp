@@ -30,7 +30,7 @@ enum class Site { Arrange, Window, Summarise, Distinct, NDistinct, CollectText, 
 // threshold of collect()'s text route (transfer_io.cpp), kept in this table so that
 // gpu_sorted_min_rows() and the option cuplyr.sorted_min_rows reach it. TextRank is no
 // sortedness check either: the row count from which a text sort key is replaced by the rank
-// of its string (text_rank.hpp); 0 also skips its limits on distinct and NA values.
+// of its string (text_rank.hpp); 0 also skips its limits (NA, "", distinct, length).
 enum class Route { Arrange, ArrangeString, Window, Summarise, Distinct, NDistinct, CollectText, TextRank };
 
 // Count one fast path taken.

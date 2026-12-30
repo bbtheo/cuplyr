@@ -6,10 +6,10 @@
 # order: NA last in both directions, NA rows tied, ties broken by the later keys or kept
 # in input order.
 #
-# The last tests are about which keys are ranked: the share of distinct values allowed
-# steps up with the row count and down with the NA rows (text_rank.hpp, kRankLimits), and
-# a key more than half NA is never ranked, because the string sort passes over NA rows
-# cheaply.
+# The last tests are about which keys are ranked (text_rank.hpp). The share of distinct
+# values allowed steps up with the row count and down with the rows that are NA or ""
+# (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
+# passes over such rows cheaply. Nor is text of more than 500 bytes on average.
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -74,22 +74,28 @@ test_that("an ungrouped window ordered by text with NA ranks as dplyr does", {
 
 # --- Which keys are ranked ------------------------------------------------------------
 
-# `n` rows, a share `na` of them NA; of the others a share `distinct` is distinct values,
-# each present, so the share is exact. The estimate is off by 2 % of it, seldom by 5 %.
-t409na_share <- function(n, na, distinct, seed = 4094) {
+# `n` rows, a share `na` of them NA and a share `blank` ""; of the others a share `distinct`
+# is distinct values, each present, so the share is exact. The estimate is off by 2 % of it,
+# seldom by 5 %.
+t409na_share <- function(n, na, distinct, blank = 0, seed = 4094) {
   withr::local_seed(seed)
-  k <- round(n * (1 - na))
+  k <- round(n * (1 - na - blank))
   pool <- sprintf("v%08d", sample.int(1e8, round(k * distinct)))
   g <- rep(NA_character_, n)
   g[sample.int(n, k)] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  empty <- which(is.na(g))
+  g[empty[sample.int(length(empty), round(n * blank))]] <- ""
   tibble::tibble(i = seq_len(n), g = g)
 }
 
 # The key is ranked (`hits` 1) or not (0), by arrange() and as a window's group key, in
 # dplyr's order either way.
-t409na_expect <- function(n, na, distinct, hits) {
-  d <- t409na_share(n, na, distinct)
-  what <- sprintf("%d rows, %g NA, %g distinct", as.integer(n), na, distinct)
+t409na_expect <- function(n, na, distinct, hits, blank = 0) {
+  t409na_expect_key(t409na_share(n, na, distinct, blank), hits,
+                    sprintf("%d rows, %g NA, %g blank, %g distinct", as.integer(n), na, blank, distinct))
+}
+
+t409na_expect_key <- function(d, hits, what) {
   want <- c(eager = hits, lazy = hits)
   expect_equal(p16_both(d, function(x) arrange(x, g), "text_rank"), want, info = what)
   expect_equal(p16_both(d, function(x) ungroup(mutate(group_by(x, g), r = dplyr::row_number())),
@@ -141,4 +147,71 @@ test_that("from 500,000 rows up to half of the values may be distinct", {
   t409na_expect(510000L, na = 0, distinct = 0.6, hits = 0)
   t409na_expect(510000L, na = 0.4, distinct = 0.2, hits = 1)
   t409na_expect(510000L, na = 0.4, distinct = 0.32, hits = 0)
+})
+
+test_that("empty strings count like NA: over half of the rows keeps the string sort", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  t409na_expect(20000L, na = 0, blank = 0.45, distinct = 0.02, hits = 1)
+  t409na_expect(20000L, na = 0, blank = 0.55, distinct = 0.02, hits = 0)
+  # neither is over half alone
+  t409na_expect(20000L, na = 0.2, blank = 0.25, distinct = 0.02, hits = 1)
+  t409na_expect(20000L, na = 0.3, blank = 0.25, distinct = 0.02, hits = 0)
+  # also where the string sort is slow
+  t409na_expect(520000L, na = 0, blank = 0.55, distinct = 0.02, hits = 0)
+  # all blank but one row: the sort has nothing to compare
+  one <- tibble::tibble(i = 1:20000, g = replace(character(20000L), 7000L, "x"))
+  t409na_expect_key(one, 0, "one value among empty strings")
+  # at threshold 0 they are ranked
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  t409na_expect(20000L, na = 0.3, blank = 0.25, distinct = 0.02, hits = 1)
+  t409na_expect_key(one, 1, "one value among empty strings, threshold 0")
+})
+
+test_that("the distinct limit counts the rows that are neither NA nor empty", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # 7.5 % of the filled rows; 11 % of them is 6.6 % of all rows
+  t409na_expect(20000L, na = 0, blank = 0.4, distinct = 0.06, hits = 1)
+  t409na_expect(20000L, na = 0, blank = 0.4, distinct = 0.11, hits = 0)
+  t409na_expect(20000L, na = 0.2, blank = 0.2, distinct = 0.06, hits = 1)
+  t409na_expect(20000L, na = 0.2, blank = 0.2, distinct = 0.11, hits = 0)
+  # the lower limit from a quarter NA or "" on, counted together
+  t409na_expect(310000L, na = 0, blank = 0.2, distinct = 0.11, hits = 1)
+  t409na_expect(310000L, na = 0, blank = 0.4, distinct = 0.11, hits = 0)
+  t409na_expect(310000L, na = 0.2, blank = 0.2, distinct = 0.11, hits = 0)
+  t409na_expect(510000L, na = 0, blank = 0.2, distinct = 0.4, hits = 1)
+  t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.2, hits = 1)
+  t409na_expect(510000L, na = 0, blank = 0.4, distinct = 0.32, hits = 0)
+})
+
+test_that("text of more than 500 bytes on average keeps the string sort", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # 50 values that repeat, of `bytes` bytes each; the first `na` share of the rows is NA
+  long <- function(bytes, na = 0, n = 10000L) {
+    withr::local_seed(4097)
+    pool <- paste0(sprintf("%08d", sample.int(1e8, 50L)), strrep("x", bytes - 8L))
+    g <- sample(pool, n, TRUE)
+    g[seq_len(n * na)] <- NA
+    tibble::tibble(i = seq_len(n), g = g)
+  }
+  t409na_expect_key(long(500L), 1, "500 bytes")
+  t409na_expect_key(long(501L), 0, "501 bytes")
+  # per value that is not NA
+  t409na_expect_key(long(500L, na = 0.4), 1, "500 bytes, 40 % NA")
+  t409na_expect_key(long(501L, na = 0.4), 0, "501 bytes, 40 % NA")
+  # the average counts: one long value among short ones does not matter
+  mixed <- long(20L)
+  mixed$g[1L] <- strrep("y", 100000L)
+  t409na_expect_key(mixed, 1, "one value of 100,000 bytes")
+  # bytes, not characters
+  withr::local_seed(4098)
+  wide <- tibble::tibble(i = 1:10000, g = sample(paste0(strrep("\u00e9", 260L), 1:50), 10000L, TRUE))
+  t409na_expect_key(wide, 0, "261 to 262 characters, over 500 bytes")
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  t409na_expect_key(long(501L), 1, "501 bytes, threshold 0")
 })

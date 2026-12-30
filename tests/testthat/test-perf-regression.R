@@ -1246,6 +1246,23 @@ test_that("perf: arrange_text_small_distinct_eager", {
   }, calibration = "kernel")
 })
 
+# 95 % empty strings, the rest distinct: 5 % of the values are distinct, but the string sort
+# passes over "" cheaply (1.8 ms), and ranking this key took 2.5 times as long. The count of
+# empty strings must turn it down.
+test_that("perf: arrange_text_mostly_empty_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- character(2e5)
+  g[sample.int(2e5, 1e4)] <- sprintf("customer-account-%08d", sample.int(1e8, 1e4))
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(2e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_mostly_empty_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

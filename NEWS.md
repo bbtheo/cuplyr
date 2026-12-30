@@ -530,8 +530,9 @@
   The row order is unchanged (bytes of the UTF-8 text, `NA` last, ties in input
   order). How often the values must repeat depends on the table: about 13 times
   each on average on a small one, while from 500,000 rows on twice is usually
-  enough. Text that repeats less, or that is `NA` in more than half of the
-  rows, keeps the string sort (#409).
+  enough. Text that repeats less, that is `NA` or `""` in more than half of
+  the rows, or that is longer than 500 bytes on average keeps the string sort
+  (#409).
 
 ## Minor improvements and bug fixes
 

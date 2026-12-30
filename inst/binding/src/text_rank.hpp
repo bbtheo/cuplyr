@@ -16,6 +16,7 @@
 #ifndef CUPLYR_TEXT_RANK_HPP
 #define CUPLYR_TEXT_RANK_HPP
 
+#include "cuplyr_compat.hpp"
 #include "sorted_path.hpp"
 
 #include <cudf/column/column.hpp>
@@ -27,9 +28,11 @@
 #include <cudf/replace.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/sorting.hpp>
+#include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
 #include <cudf/table/table_view.hpp>
 #include <cudf/types.hpp>
+#include <cudf/utilities/default_stream.hpp>
 
 #include <rmm/error.hpp>
 
@@ -38,41 +41,74 @@
 
 namespace cuplyr {
 
-// When the leading key is ranked: its distinct values may be at most this share of its
-// non-NA rows. The first line whose row count the table reaches applies.
+// When the leading key is ranked: its text is at most kMaxMeanBytes long on average, and its
+// distinct values are at most this share of its rows that are neither NA nor "" ("filled").
+// The first line whose row count the table reaches applies.
 //
-//   rows from   at most a quarter NA   at most half NA   more NA
-//     500,000                   50 %              25 %     never
-//     300,000                   15 %             7.5 %     never
-//      10,000                  7.5 %             7.5 %     never
+//   rows from   at most a quarter NA or ""   at most half   more
+//     500,000                         50 %           25 %   never
+//     300,000                         15 %          7.5 %   never
+//      10,000                        7.5 %          7.5 %   never
 //
 // A rank sorts the distinct strings instead of every row's. On small tables that saves
-// little: libcudf's string sort takes about twice as long from some 210,000 rows on, and
-// 1e4 strings already cost it two thirds of what 2e5 do (25 byte text). It also passes over
-// NA rows cheaply, while a rank costs the same on every row. At 3e4 rows a key half NA,
-// 75 % of the rest distinct, took 1.6x the string sort's time.
+// little: libcudf's string sort jumps between 200,000 and 250,000 rows (about 2x for 25 byte
+// text, 1.6x for 8 byte), and 1e4 strings of 25 bytes already cost it two thirds of what 2e5
+// do. It also passes over NA and "" cheaply, while a rank costs the same on every row: at 1e5
+// rows a key 95 % "", the rest distinct 25 byte text, took 2.7x the string sort's time.
 //
-// Measured on an RTX 5070 at 1e4 to 1e6 rows with 4, 8 and 25 byte text (some at 40 and 200):
-// under these limits ranked text of 8 bytes or more was at most 2 % slower, and 4 byte codes
-// with a quarter or more NA up to 11 % (at most 0.2 ms). When in doubt the limits
-// refuse: text that would have gained keeps the string sort.
+// Measured on an RTX 5070 at 1e4 to 1e6 rows with 4, 8 and 25 byte text (some at 40 and 200)
+// without a frequent short value other than "": ranked text of 8 bytes or more was at most
+// 3 % slower, 4 byte codes with a quarter or more NA up to 19 % (at most 0.25 ms). A
+// placeholder ("-", "none") in most rows is a value like any other here: with the rest all
+// distinct such a key is ranked and took up to 2.5x (1e5 rows, 25 byte text).
+//
+// The length limit is for the estimate, which reads every byte (about 5 us per MB): on
+// distinct text just under it that was up to 19 % of the sort (0.1 to 0.6 ms, 1e4 to 4e5
+// rows), at 1,000 bytes up to 43 %, at 10,000 up to 98 %. It is not for the rank: text over
+// the limit that repeats gives up a lot (100 values of 1,000 bytes, 1e4 rows: 66 ms, ranked
+// 0.9). When in doubt the limits refuse: such text keeps the string sort.
 struct RankLimit {
     cudf::size_type rows;
-    double few_na;
-    double many_na;
+    double few_blank;
+    double many_blank;
 };
 constexpr RankLimit kRankLimits[] = {
     {500000, 0.50, 0.25},
     {300000, 0.15, 0.075},
     {0, 0.075, 0.075},  // (from the route's row threshold)
 };
+constexpr double kMaxMeanBytes = 500;  // per value that is not NA
 
-// The limit for `n` rows of which `nulls` are NA; 0: not ranked, whatever repeats.
-inline double rank_max_share(cudf::size_type n, cudf::size_type nulls) {
-    if (nulls > 0.5 * n) return 0.0;
+// The most distinct values a ranked key may have, for `n` rows of which `blank` are NA or
+// ""; 0: not ranked, whatever repeats.
+inline double rank_max_distinct(cudf::size_type n, cudf::size_type blank) {
+    if (blank > 0.5 * n) return 0.0;
     const RankLimit* limit = kRankLimits;
     while (n < limit->rows) ++limit;  // (the last line starts at 0)
-    return nulls <= 0.25 * n ? limit->few_na : limit->many_na;
+    return (blank <= 0.25 * n ? limit->few_blank : limit->many_blank) * (n - blank);
+}
+
+// Whether ranking `key` (text with a value) pays, the cheap questions first: the counts, one
+// offset read back, the estimate, and only for a key that passes it the count of "".
+inline bool rank_pays(const cudf::column_view& key) {
+    const cudf::size_type n = key.size();
+    const cudf::size_type nulls = key.null_count();
+    double most = rank_max_distinct(n, nulls);
+    if (most == 0.0) return false;
+    const cudf::strings_column_view text(key);
+    if (static_cast<double>(text.chars_size(cudf::get_default_stream())) > kMaxMeanBytes * (n - nulls)) return false;
+    // (default arguments, so NA is left out: on libcudf 26.02 INCLUDE estimates far too high)
+    const auto distinct = static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key})).estimate());
+    if (distinct > most) return false;
+    // An offset equal to the one before it ends a row without bytes, NA or "" (a NA row that
+    // kept its bytes is missed: time, not order).
+    const cudf::column_view offsets = text.offsets();
+    const cudf::column_view ends(offsets.type(), n + 1, offsets.head(), nullptr, 0, key.offset());
+    const cudf::size_type blank =
+        n + 1 - cudf::unique_count(ends, cudf::null_policy::INCLUDE, cudf::nan_policy::NAN_IS_VALID);
+    if (blank <= nulls) return true;
+    most = rank_max_distinct(n, blank);
+    return most > 0.0 && distinct - 1 <= most;  // (the estimate counted "" as one value)
 }
 
 // What a rank holds on a NA row of the key. Keep: null, as the key (a reader counts or
@@ -87,10 +123,10 @@ enum class RankNulls { Keep, Last, LastDescending };
 // The rank of every row's string among the column's distinct strings, in libcudf's
 // string (byte) order, NA rows as `nulls` says: a key that sorts and ties exactly as
 // `key` does. Callers pass the key that leads the sort only. nullptr when `key` is not
-// text, has fewer rows than the route's threshold, has no value, is over the limit above
-// (more than half NA is refused from the counts alone, the rest from an estimate of the
-// distinct values, 0.04 to 0.12 ms; a threshold of 0 skips both), has codes that are not
-// INT32, or the GPU has no room: sort the text itself then.
+// text, has fewer rows than the route's threshold, has no value, does not pay by
+// rank_pays() (0.04 to 0.12 ms for short text, up to 0.2 ms when it is mostly ""; a threshold
+// of 0 skips it), has codes that are not INT32, or the GPU has no room: sort the text itself
+// then.
 //
 // Only a lack of GPU memory is absorbed (rmm::out_of_memory: what the pool, the async
 // resource and gpu_oom_inject() throw). Everything the route made is owned by
@@ -102,16 +138,7 @@ inline std::unique_ptr<cudf::column> text_rank(const cudf::column_view& key,
     const int threshold = sorted_path::min_rows(sorted_path::Route::TextRank);
     if (key.type().id() != cudf::type_id::STRING || n < threshold || key.null_count() == n) return nullptr;
     try {
-        if (threshold > 0) {
-            const cudf::size_type values = n - key.null_count();
-            const double max_share = rank_max_share(n, key.null_count());
-            // (default arguments, so NA is left out: on libcudf 26.02 INCLUDE estimates far too high)
-            if (max_share == 0.0 ||
-                static_cast<double>(cudf::approx_distinct_count(cudf::table_view({key})).estimate()) >
-                    max_share * values) {
-                return nullptr;
-            }
-        }
+        if (threshold > 0 && !rank_pays(key)) return nullptr;
         std::unique_ptr<cudf::column> out;
         cudf::size_type distinct;
         {   // (what the rank is made from is freed before the NA rows are filled)

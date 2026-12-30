@@ -15,3 +15,5 @@
 # report).
 
 test-parity-16-sorted-arrange-window.R   # two tests assert the built-in default thresholds (above 1000 rows; a table below them never runs a check), which are false by construction with every threshold at 0; the large-table test runs at the defaults and would pass at 0, but the other tests set the thresholds themselves, so a second run adds nothing
+test-parity-409-text-rank.R             # every test sets the text_rank, arrange_string, window and arrange thresholds itself (the ranked and the unranked side of each limit), so a second run at 0 adds nothing
+test-parity-409-text-rank-na.R          # as above: its first tests set text_rank to 0 themselves, the others the default, so a second run adds nothing (and takes 20 s)
