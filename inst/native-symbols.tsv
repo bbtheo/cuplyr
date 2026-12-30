@@ -20,7 +20,9 @@ _cuplyr_gpu_csv_read	15
 _cuplyr_gpu_csv_sample	14
 _cuplyr_gpu_csv_convert	6
 _cuplyr_gpu_parquet_probe	1
-_cuplyr_gpu_parquet_read	7
+_cuplyr_gpu_parquet_open	1
+_cuplyr_gpu_parquet_counts	1
+_cuplyr_gpu_parquet_read	9
 _cuplyr_gpu_parquet_write	8
 _cuplyr_parquet_encode_netstrings	1
 _cuplyr_parquet_decode_netstrings	1
@@ -87,6 +89,8 @@ _cuplyr_gpu_sorted_min_rows	1
 _cuplyr_gpu_sorted_hits	0
 _cuplyr_gpu_test_make_column	3
 _cuplyr_gpu_collect_text_max_share	1
+_cuplyr_gpu_collect_hugepages	1
+_cuplyr_gpu_collect_hugepage_count	0
 _cuplyr_gpu_dim	1
 _cuplyr_gpu_dim_or_gone	1
 _cuplyr_gpu_table_usable	1

@@ -8,8 +8,9 @@
 # code naming a placeholder package or a package that is not on CRAN is not
 # reported. With the network cut and no index, available.packages() is empty
 # and every such name is reported. This script runs BEFORE the network is cut:
-# it downloads CRAN's PACKAGES files into <dir>, and writes <dir>/repositories,
-# a copy of R's own repositories file whose CRAN and BioC rows point at those
+# it downloads CRAN's PACKAGES file into <dir>, makes the PACKAGES.gz and
+# PACKAGES.rds next to it from that file, and writes <dir>/repositories, a copy
+# of R's own repositories file whose CRAN and BioC rows point at those
 # local directories (the BioC ones are empty). Setting R_REPOSITORIES to that
 # file makes tools:::.get_standard_repository_URLs(), and so every R process
 # of the check, use it (utils:::.get_repositories() honours the variable).
@@ -39,31 +40,36 @@ cran_url <- "https://cloud.r-project.org"
 src <- file.path(cran, "src", "contrib")
 dir.create(src, recursive = TRUE, showWarnings = FALSE)
 # A required job must not go red on one CDN hiccup: three attempts, a pause
-# between them.
+# between them. R's own message says why an attempt failed.
 download_retry <- function(url, dest, attempts = 3L, pause = 10) {
   for (i in seq_len(attempts)) {
-    ok <- tryCatch(
-      identical(utils::download.file(url, dest, mode = "wb", quiet = TRUE), 0L),
-      error = function(e) FALSE, warning = function(w) FALSE
-    )
-    if (ok) return(invisible(TRUE))
-    if (i < attempts) {
-      message("download of ", url, " failed (attempt ", i, " of ", attempts, "); retrying")
-      Sys.sleep(pause)
-    }
+    problem <- tryCatch({
+      status <- utils::download.file(url, dest, mode = "wb", quiet = TRUE)
+      if (!identical(status, 0L)) paste("download.file() returned", status)
+    }, error = conditionMessage, warning = conditionMessage)
+    if (is.null(problem)) return(invisible(TRUE))
+    message("download of ", url, " failed (attempt ", i, " of ", attempts, "): ", problem)
+    if (i < attempts) Sys.sleep(pause)
   }
   stop("could not download ", url, " after ", attempts, " attempts")
 }
-for (f in c("PACKAGES", "PACKAGES.gz", "PACKAGES.rds")) {
-  download_retry(paste0(cran_url, "/src/contrib/", f), file.path(src, f))
-}
+# One download. CRAN's .gz and .rds hold the same table, so they are made here:
+# three downloads are three ways to fail, and can come from different updates.
+index <- file.path(src, "PACKAGES")
+download_retry(paste0(cran_url, "/src/contrib/PACKAGES"), index)
+gz <- gzfile(paste0(index, ".gz"), "wb")
+writeBin(readBin(index, "raw", file.size(index)), gz)
+close(gz)
+db <- read.dcf(index)
+rownames(db) <- db[, "Package"]
+saveRDS(db, paste0(index, ".rds"))
 for (d in contrib_dirs(paste0("file://", cran))) {
   if (identical(normalizePath(d, mustWork = FALSE), normalizePath(src))) next
   dir.create(d, recursive = TRUE, showWarnings = FALSE)
   file.copy(file.path(src, c("PACKAGES", "PACKAGES.gz", "PACKAGES.rds")), d,
             overwrite = TRUE)
 }
-n <- nrow(readRDS(file.path(src, "PACKAGES.rds")))
+n <- nrow(db)
 if (n < 15000L) stop("CRAN's index has only ", n, " packages; the download looks wrong")
 
 # BioC rows: empty repositories (the index file may be empty).

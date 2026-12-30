@@ -470,6 +470,20 @@
 
 ## Performance
 
+* `collect()` and `pull()` of a large table are faster on Linux systems whose
+  `defrag` setting for large memory pages is `defer`: collecting 1e7 rows of
+  four numeric columns takes 41 ms instead of 75 ms (medians, RTX 5070), with
+  the same values and the same memory use. About half of the time went to
+  getting memory for the result in pieces of 4 KB, and cuplyr now asks Linux
+  for pieces of 2 MB. It also asks where the setting is `never`, which we did
+  not measure. With any other setting nothing changes, and that includes
+  `madvise`, the usual one, because asking could then make the system stop to
+  clear space. Nothing changes either where Linux already gives every program
+  such pages (its `enabled` setting is `always`). Both settings are files in
+  `/sys/kernel/mm/transparent_hugepage/`, and the word in square brackets is the
+  one in use. Factors and date-times in a time zone other than UTC gain less,
+  because R copies them once more. Text columns gain nothing (#417).
+
 * `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
   fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
   factor and character columns uploads in about a third of the time and
@@ -515,6 +529,25 @@
   return frees its temporary GPU memory. Results, warnings and errors are
   unchanged (#126).
 
+* `read_parquet_gpu()` opens and reads files faster: opening a file reads its
+  footer once and no longer runs libcudf's reader, a read hands libcudf a single
+  parse of the footers (it was parsed twice at open and again by every read), a
+  file with text columns and a page index but no statistics is no longer copied
+  whole into host memory to find the index, and the check for R's integer `NA`
+  stored as a value uses the footer's statistics instead of a reduction per
+  integer column. On an RTX 5070 a file of 300 integer columns reads in about
+  3 ms instead of 16 and 50 small files in about 7 ms instead of 16. Values,
+  types and warnings are unchanged, and so are the classes and headlines of the
+  errors. A file with a page index whose pages don't fit their column chunk (its
+  footer is intact) now fails at the read with `cuplyr_error_parquet_invalid`,
+  naming the file, and not when a lazy table is made; before, it broke the GPU
+  for the rest of the session. Only the columns that are read are held to this.
+  A file that holds `INT_MIN` as a value while its statistics wrongly give a
+  larger minimum keeps that number instead of reading it as `NA`. A valid file
+  with a page index and a row group without rows no longer ends the R session,
+  and text sizes in a page index that don't add up to the footer's total are
+  ignored; before, they broke the GPU or gave a wrong string (#411, #301).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
@@ -534,6 +567,13 @@
   the rows, keeps the string sort (#409).
 
 ## Minor improvements and bug fixes
+
+* `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
+  the result (a string with an embedded NUL byte, R out of memory) or that you
+  interrupt (Ctrl-C) now give the GPU memory of the table back. Before, the
+  failed call kept the table on the GPU until the R session ended, and the
+  columns already made stayed in R's memory too, so each failed call cost the
+  table's size again. The error message is the same as before (#419).
 
 * `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
   a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain

@@ -835,7 +835,7 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
 
 A lazy `read_parquet_gpu()` or `read_csv_gpu()` is a source node with a `scan` record: format,
 paths, the file's columns (the fingerprint), the columns to read, the pushed predicates.
-`lower_scan()` probes the files again and fails if they changed since the call.
+`lower_scan()` checks the files again (`scan_check_files()`) and fails if they changed since the call.
 
 - The optimizer narrows `scan$columns` to what the plan reads (`scan_project()`).
 - Printing a projection of a scan reads the first rows only, and only when the row groups that
@@ -843,8 +843,56 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
 
 ### Parquet
 
-- **Opening runs the reader.** Every `read_parquet_gpu()` call, lazy or not, runs libcudf's reader
-  once for 0 rows.
+- **Opening walks the footer; it does not run the reader.** `parquet_open_footer()`
+  (`parquet_footer.cpp`) reads each file's footer with one or two `pread`s and walks the thrift bytes
+  once: names, the types libcudf's reader gives, rows, row groups, the key-values R reads
+  (`ARROW:schema`, `cuplyr.*`), the statistics verdict and where the page index lies. Every length
+  is bounded by the file size and the bytes left, counts by the bytes left, nesting is capped, and
+  it never throws; it keeps only the key-values R reads and takes no footer above 64 MB (`known = false`,
+  libcudf parses it). `known = false` for anything it has no rule for (nested columns, durations,
+  unknown annotations or wire types, row counts that disagree, a page index in an odd place): that
+  file goes to `gpu_parquet_probe()`, libcudf's metadata read plus a 0-row read, as does every
+  file when `parquet_footer_walk(FALSE)` (the tests' oracle). Many files are walked on up to 8
+  threads (plain C++ only, never more than the cores, one per 4 files). Files that give the same
+  answer are compared once in R (`which`); the answers are looked up by a hash, so files that all
+  differ (pandas puts the row count in `ARROW:schema`) are not compared with each other.
+  `scan_check_files()` walks the footers again at each run, compares fingerprints and gives the
+  read the statistics verdict of those fresh footers (an eager read has the open's, a moment old);
+  the footers are not kept between calls.
+- **One libcudf parse per read.** Opening walks each footer once; `gpu_parquet_read()` hands libcudf
+  one parse of the footers (`read_parquet_footers()`)
+  and reads with `read_parquet(sources, metadata, options)`; the returned names and types are
+  checked against the scan's. libcudf reads a file with text columns from its first column index on,
+  and a file with an offset index but no statistics has none, so it would copy the whole file to
+  host memory per parse. `FooterSource` hands it the page index alone for that one read. Before
+  the read, `check_page_index()` holds the page index of every column chunk to its footer entry:
+  the data pages one after the other to the chunk's end, rows ascending from 0 so that each page
+  holds rows and the last ends within the row group, the byte sizes, null counts and histograms
+  (a level per page) as long as the pages, no null count above its page's rows. libcudf goes by the
+  index unchecked, and one whose pages don't fit their column chunk breaks the GPU, or ends R: its
+  `column_info_for_row_group()` goes over the chunks of ALL columns on the host, those that aren't
+  read too, by page number. So a bad index of a column that is read (a pushed filter's included) is
+  `cuplyr_error_parquet_invalid` at the read (the open succeeds, since the walk does not read the
+  index), and a bad one of any other column is dropped from the metadata libcudf gets.
+  Two things that a valid file can have are dropped whether the column is read or not: the index of
+  a chunk without pages in a row group without rows (libcudf takes the first page of the empty
+  list), and the text sizes per page (`unencoded_byte_array_data_bytes`) unless none is negative
+  and they add up to the chunk's total in the footer's `size_statistics`, because libcudf sizes its
+  text buffer by them. Without them 26.10 works the sizes of those pages out itself and 26.02 goes
+  by the page headers for the whole read; a file with sizes but no total pays for that. Sizes moved
+  between pages under the right total are not seen.
+  `null_pages`, `min_values` and `max_values` are not checked: only libcudf's experimental hybrid
+  scan reads them. That is so in 26.02 and 26.10; look again when libcudf changes.
+- **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
+  statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
+  type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are
+  consistent and the walk did not mark the column's statistics untrusted (`stats_bad` of the
+  footers as they are at the run). The other short columns are concatenated and reduced
+  once. A file with a false minimum AND INT_MIN stored as a value keeps it as a number; pushdown
+  trusts the same statistics.
+- `parquet_footer_counts()` counts walks (open and check; not the walk that finds a page index),
+  libcudf footer parses, 0-row reads, INT_MIN reductions
+  and page-index-only handovers (for tests).
 - The schema holds mapped types only (`parquet_type_map()`), so no verb sees a type the file
   introduced. An INT_MIN or INT64_MIN in a file is nulled at read: it is R's `NA`.
 - libcudf compares the schemas of several files element by element, annotations included, so files
@@ -990,7 +1038,7 @@ switches, which are read only by the load that creates the resource.
 - The buffer pool is never destroyed by a static destructor: CUDA may be gone at exit.
 - A verb returns when its work is queued. A timing needs `gpu_sync()`. `collect()` and `print()`
   wait by themselves.
-- **Text to R** (`gpu_to_character()`, `transfer_io.cpp`): R's lookup of one string per row is
+- **Text to R** (`fill_character()`, `transfer_io.cpp`): R's lookup of one string per row is
   most of a `collect()` of text. From `collect_text` rows (the sorted-path threshold, so
   `gpu_sorted_min_rows()` and `cuplyr.sorted_min_rows` reach it) the column is encoded with
   `cudf::dictionary::encode()` when `cudf::approx_distinct_count` is at most a share (0.7) of its
@@ -1002,22 +1050,71 @@ switches, which are read only by the load that creates the resource.
   qualify or whose keys hold a NUL byte (or a string past R's limit): today's route then raises
   today's error, naming the first such string in row order. A wrong estimate costs time, never a
   value. Every path to R takes it (`collect()`, `pull()`, group keys, `group_split()`, CPU
-  fallbacks); factor levels never do (`keys_to_character()`: keys are distinct by definition).
-  Two rules hold while the route holds the device dictionary (`fill_from_dictionary()`). An R
-  allocation is made only inside an `R_UnwindProtect` region: an R memory error is a longjmp past
-  C++ destructors and would leave the dictionary allocated for the session. `UnwindToken` runs the
-  region with a continuation token made *before* the encode (`Rcpp::unwindProtect()` makes its
-  token, an R allocation, on entry) and rethrows a jump as `Rcpp::LongjumpException` from a C++
-  frame, so the dictionary is freed and `END_RCPP` resumes R's error. And a C++ exception never
-  crosses the region's C frames: the keys' offsets and bytes (64-bit offsets possible) come down
-  to host buffers first, the NUL / length check runs on them, and the region holds only R's calls
-  (`Rf_allocVector`, `Rf_mkCharLenCE`, `SET_STRING_ELT`) and plain loops. The codes stream
-  afterwards into a loop that allocates no R memory. Keep anything that can throw or has a
-  destructor out of the region, and any new R allocation in it (`test-parity-410-r-memory.R`
-  makes R's allocations fail with `mem.maxVSize()` at the result vector, the key vector and the
-  strings). Test hooks:
+  fallbacks); factor levels never do (`may_encode = false`: keys are distinct by definition).
+  The keys' offsets and bytes (64-bit offsets possible) come down to host buffers first, the NUL /
+  length check runs on them, and the codes stream afterwards into a loop that allocates no R memory
+  (`fill_from_dictionary()`). Test hooks:
   `gpu_collect_text_max_share(x)` (NA reads) and `gpu_sorted_hits()[["collect_text"]]`, one hit per
   column filled from codes.
+- **An R error on the way to R** (`gpu_collect()`, `gpu_collect_slice()`, `gpu_head()`: `collect()`,
+  `pull()`, `print()`). R's out-of-memory error and an embedded NUL in `Rf_mkCharLenCE()` leave the
+  C++ code by `longjmp`, past every destructor: an `Rcpp::XPtr` or any Rcpp-preserved object stays in
+  Rcpp's precious list (the table's external pointer is then never collected and the table stays on
+  the card for the session), host buffers and the table's `shared_ptr` are never released. The rules
+  for everything these three call (the block comment above the download code in
+  `transfer_io.cpp` has them; `test-parity-419-collect-unwind.R` tests them):
+  1. **Nothing Rcpp-preserved and no copy of the table's `shared_ptr` is alive at an R call that can
+     jump.** The exports take `SEXP` (never `CharacterVector`: the generated wrapper preserves it),
+     reach the table through `get_table_view_raw()` (the address, no named `XPtr`; the `.Call`
+     argument keeps the pointer alive) and make R objects with `Rf_allocVector()` under
+     `PROTECT`/`Rcpp::Shield`, or as an element of the protected result list. R resets its own
+     protect stack on a jump.
+  2. **An R call that can jump while a C++ object with a destructor is alive runs in a region of the
+     export's `UnwindToken`.** The token is made first in the export, before any C++ object exists, and
+     serves every region in turn (a region's value is kept in it until the next region ends: store it
+     in the protected result at once). One region makes one column's vector and attributes
+     (`new_vector()`, through `Slot`) and one makes the strings of one staging chunk (`fill_strings()`);
+     never one per string (a `setjmp` per 4 MiB is free, one per string is not).
+  3. **A region holds R's own calls and plain loops only**: nothing that throws (`check_cuda`, `new`,
+     `std::vector::insert`, `Rcpp::stop`) and nothing with a destructor. Work that can throw is done
+     before the region (the carry of a string spanning chunks, the check for a string past R's limit).
+  4. **Exports are `// [[Rcpp::export(rng = false)]]`**: the generated `RNGScope` raises a counter
+     inside Rcpp, shared by every Rcpp package, which a skipped destructor leaves raised.
+  The error the user sees is R's own, unchanged. **Any R allocation can jump**, with an error (out of
+  memory, a NUL byte) or with an interrupt: R's garbage collector ends with `END_SUSPEND_INTERRUPTS`
+  and delivers a pending Ctrl-C at the first allocation that triggers a collection. That is why every
+  allocation on these routes runs in a region, and why no allocation is "too small to fail". No C++
+  on them raises an R warning, so `options(warn = 2)` is not a source of jumps. Device memory in a
+  skipped frame (the staging pool) is waited for and freed by the next operation's
+  `begin_operation()`. A new converter takes a `Slot`, allocates its vector with `slot.make()` and
+  writes into it; it never builds an Rcpp vector. Other exports that hold an `XPtr` while they call R
+  do not follow these rules. Code whose caller holds a device column (`decimal_to_f64_column()`, for
+  the parquet reader) makes no R object at all: an allocation there would leak the column. The
+  exports R calls after the transfer (`factor_from_codes_cpp()`, `int64_bits_to_double()`,
+  `gpu_dim()`, `gpu_dim_or_gone()`) keep rules 1 and 4 too: with an Rcpp vector as the argument, a
+  failed allocation of the result keeps the collected column in R's memory for the session. A
+  `SEXP` argument is not coerced, so they check its type and the R caller passes the exact one.
+- **Huge pages for a large result** (`collect()`, `pull()`; not `print()`, which collects about ten
+  rows). R takes a large vector's memory fresh from the system, and the first write to each 4 KiB
+  page is a page fault: about half the time of a 1e7-row, four-column `collect()`. `Slot::make()`
+  calls `advise_huge_pages()` (`transfer_io.cpp`), `madvise(MADV_HUGEPAGE)` on the whole huge pages
+  inside the new numeric, integer or logical vector's data (start rounded up, end down, so never a
+  byte outside the vector), after R allocates it and before the first write. The advice is therefore
+  only given for a vector made through `slot.make()`; a new converter that allocates in any other
+  way gets none, and a vector R initialises itself (character, list) is written before cuplyr can
+  ask, so those get none either. Any error from the call is ignored. **It is given only where the
+  kernel's THP `defrag` setting (the bracketed word in
+  `/sys/kernel/mm/transparent_hugepage/defrag`) is `defer` or `never`**, read once together with
+  `hpage_pmd_size` (2 MiB if absent); `enabled` = `never`, any other `defrag` (the kernel default
+  `madvise`, `defer+madvise`, `always`) or a missing file means no advice. Under those settings a
+  fault in an advised range may stall to compact memory directly, which on a host whose memory is
+  full of page cache could make `collect()` slower and push cached file data out; that could not be
+  measured on the development machine (`defrag` = `defer`), so the gain is only claimed where
+  nothing can stall (maintainers' decision, #417). A factor's codes and a POSIXct outside UTC are
+  copied again in R afterwards, so the gain there is smaller. Test hooks: `gpu_collect_hugepages(on)`
+  (logical; NA reads; returns the old setting; default TRUE) switches the advice, and
+  `gpu_collect_hugepage_count()` counts the vectors advised with a successful call in this process
+  (`test-parity-417-collect-hugepages.R`).
 
 ## Per-call cost
 

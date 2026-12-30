@@ -86,8 +86,16 @@ gpu_parquet_probe <- function(paths) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_probe`, paths)
 }
 
-gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect)
+gpu_parquet_open <- function(paths_) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_open`, paths_)
+}
+
+gpu_parquet_counts <- function(reset) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_counts`, reset)
+}
+
+gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad)
 }
 
 gpu_parquet_write <- function(xptr, names, path, compression, row_group_size, kv_keys, kv_vals, slice_bytes) {
@@ -352,6 +360,14 @@ gpu_test_make_column <- function(type, values, scale = 0L) {
 
 gpu_collect_text_max_share <- function(x) {
     .Call(.cuplyr_native$`_cuplyr_gpu_collect_text_max_share`, x)
+}
+
+gpu_collect_hugepages <- function(on) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_collect_hugepages`, on)
+}
+
+gpu_collect_hugepage_count <- function() {
+    .Call(.cuplyr_native$`_cuplyr_gpu_collect_hugepage_count`)
 }
 
 gpu_dim <- function(xptr) {

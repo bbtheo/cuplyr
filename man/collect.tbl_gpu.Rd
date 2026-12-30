@@ -92,6 +92,15 @@ result, not the copy from the GPU. Uploading the same 1e7 rows with
 \code{tbl_gpu()} took 38.4 ms. Your card, driver and table will
 differ. \code{vignette("performance", package = "cuplyr")} gives the method and
 the other timings.
+
+These times were measured without 2 MB memory pages (large blocks that Linux
+can hand out faster). \code{collect()} is faster where Linux gives such pages to
+every program (its \code{enabled} setting is \code{always}), or where its \code{defrag}
+setting is \code{defer} and \code{collect()} asks for them: the same 1e7 rows took
+40.9 ms with \code{defer} (measured on 2026-12-29 on the same machine).
+\code{collect()} also asks for them where \code{defrag} is \code{never}, which we did not
+measure. Both settings are files in \verb{/sys/kernel/mm/transparent_hugepage/},
+and the word in square brackets is the one in use.
 }
 }
 \examples{

@@ -132,6 +132,33 @@ inline cudf::table_view get_table_view(Rcpp::XPtr<GpuTablePtr> xptr) {
     return get_gpu_table(xptr).view();
 }
 
+// The table behind an external pointer, reached through its address: no Rcpp::XPtr (a
+// preserved object) and no copy of the shared_ptr, for code that makes R objects while
+// it holds the table and so can leave by an R error (the collect routes, see
+// transfer_io.cpp). The caller keeps the SEXP alive, as a .Call argument does. The
+// same errors as get_gpu_table().
+inline const GpuTable& get_gpu_table_raw(SEXP xptr) {
+    if (TYPEOF(xptr) != EXTPTRSXP) {
+        throw Rcpp::not_compatible("Expecting an external pointer: [type=%s].",
+                                   Rf_type2char(TYPEOF(xptr)));
+    }
+    const GpuTablePtr* p = static_cast<const GpuTablePtr*>(R_ExternalPtrAddr(xptr));
+    if (p == nullptr) {
+        throw TableGoneError();
+    }
+    if (!*p) {
+        Rcpp::stop("GPU table pointer is NULL");
+    }
+    if ((*p)->released) {
+        Rcpp::stop("GPU table was released: it was an intermediate of a finished operation and is no longer valid");
+    }
+    return **p;
+}
+
+inline cudf::table_view get_table_view_raw(SEXP xptr) {
+    return get_gpu_table_raw(xptr).view();
+}
+
 // The shared owner of input column `i`, to put into a result table.
 inline SharedColumn get_shared_column(Rcpp::XPtr<GpuTablePtr> xptr, int i) {
     const auto& cols = get_gpu_table(xptr).columns;

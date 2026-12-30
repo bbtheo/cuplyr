@@ -11,6 +11,7 @@
 # slice budget.
 parquet_state <- new.env(parent = emptyenv())
 parquet_state$slice_bytes <- 256 * 2^20
+parquet_state$walk <- TRUE
 
 # -----------------------------------------------------------------------------
 # Errors
@@ -132,22 +133,69 @@ scan_read_may_signal <- function(scan) {
 # The footer
 # -----------------------------------------------------------------------------
 
-# Footer facts and the reader's column types, file by file. A missing file, a
-# directory and anything libcudf cannot open are classed errors naming the file.
+# Footer facts and the reader's column types: list(infos, which, nrow, row_groups).
+# `infos` has one entry per distinct answer, in the order of the files that first
+# gave it, so files that agree are looked at once; `which` is each file's entry. A
+# missing file, a directory and anything libcudf cannot open are classed errors
+# naming the first such file.
 parquet_probe <- function(paths) {
-  lapply(paths, function(p) {
-    check_parquet_exists(p)
-    if (dir.exists(p)) {
-      abort_parquet("invalid", sprintf("'%s' is a directory, not a parquet file.", p), p,
-                    bullets = c(i = "Partitioned directories are not supported; pass the files."))
-    }
-    info <- tryCatch(gpu_parquet_probe(p)[[1L]],
-                     error = function(e) parquet_cpp_error(e, p, "invalid", "read"))
-    if (anyDuplicated(info$names) > 0L || anyNA(info$names)) {
-      abort_parquet("invalid", sprintf("Parquet file '%s' has duplicated or missing column names.", p), p)
-    }
-    info
-  })
+  if (!parquet_state$walk) {
+    return(parquet_probe_all_slow(paths))
+  }
+  out <- gpu_parquet_open(paths)
+  # (looked up at once: with files that all differ, a search per entry is quadratic)
+  first <- paths[match(seq_along(out$infos), out$which)]
+  for (u in seq_along(out$infos)) {
+    parquet_check_names(out$infos[[u]], first[[u]])
+  }
+  if (out$fail == 0L) {
+    return(out)
+  }
+  # (this raises, unless the file came back in the meantime)
+  parquet_probe_all_slow(paths)
+}
+
+parquet_probe_all_slow <- function(paths) {
+  infos <- lapply(paths, parquet_probe_slow)
+  list(infos = infos, which = seq_along(paths), nrow = vapply(infos, function(i) i$nrow, numeric(1)),
+       row_groups = vapply(infos, function(i) i$row_groups, integer(1)))
+}
+
+# Test hook: does cuplyr walk the footers itself (the default)? FALSE opens every file
+# with libcudf alone, as before. With an argument, sets it and returns the old value.
+parquet_footer_walk <- function(on) {
+  old <- parquet_state$walk
+  if (missing(on)) {
+    return(old)
+  }
+  parquet_state$walk <- isTRUE(on)
+  invisible(old)
+}
+
+# Test hook: what the reader has done since the last reset, a named numeric vector
+# (walk, libcudf_footer, probe_read, int_min_reduce, page_index_only). `reset = TRUE`
+# returns the counts so far and sets them to 0.
+parquet_footer_counts <- function(reset = FALSE) {
+  gpu_parquet_counts(isTRUE(reset))
+}
+
+parquet_check_names <- function(info, p) {
+  if (anyDuplicated(info$names) > 0L || anyNA(info$names)) {
+    abort_parquet("invalid", sprintf("Parquet file '%s' has duplicated or missing column names.", p), p)
+  }
+}
+
+# One file by libcudf alone, with every error it can give.
+parquet_probe_slow <- function(p) {
+  check_parquet_exists(p)
+  if (dir.exists(p)) {
+    abort_parquet("invalid", sprintf("'%s' is a directory, not a parquet file.", p), p,
+                  bullets = c(i = "Partitioned directories are not supported; pass the files."))
+  }
+  info <- tryCatch(gpu_parquet_probe(p)[[1L]],
+                   error = function(e) parquet_cpp_error(e, p, "invalid", "read"))
+  parquet_check_names(info, p)
+  info
 }
 
 # Rows of the files from their footers alone (no column is decoded). The same
@@ -168,38 +216,39 @@ parquet_nrow <- function(paths) {
 #  - otherwise UTC
 parquet_footer_meta <- function(info) {
   kv <- info$kv
-  get <- function(key) {
-    i <- match(key, names(kv))
-    if (is.na(i)) NULL else kv[[i]]
-  }
-  arrow <- NULL
-  if (!is.null(raw <- get("ARROW:schema"))) {
-    arrow <- parquet_arrow_tz(raw)
-  }
+  keys <- as.character(names(kv))
+  stamps <- startsWith(info$types, "TIMESTAMP_") & info$types != "TIMESTAMP_DAYS"
+  # (each kind of key is looked up for all columns at once: a footer can have many of both)
+  get <- function(prefix, nms) kv[match(paste0(prefix, nms, recycle0 = TRUE), keys)]
+
   levels <- list()
+  if (any(startsWith(keys, "cuplyr.levels."))) {
+    nms <- info$names[info$types == "STRING"]
+    raw <- get("cuplyr.levels.", nms)
+    nms <- nms[!is.na(raw)]
+    decoded <- lapply(raw[!is.na(raw)], parquet_decode_netstrings)
+    ok <- !vapply(decoded, function(lv) is.null(lv) || anyDuplicated(lv) > 0L, logical(1))
+    if (any(ok)) {  # (none: the same `list()` as a file without such keys has)
+      levels <- stats::setNames(decoded[ok], nms[ok])
+      for (j in which(get("cuplyr.ordered.", nms[ok]) %in% "true")) attr(levels[[j]], "ordered") <- TRUE
+    }
+  }
+
   tz <- list()
-  for (j in seq_along(info$names)) {
-    nm <- info$names[[j]]
-    ft <- info$types[[j]]
-    if (identical(ft, "STRING") && !is.null(raw <- get(paste0("cuplyr.levels.", nm)))) {
-      lv <- parquet_decode_netstrings(raw)
-      if (!is.null(lv) && !anyDuplicated(lv)) {
-        if (identical(get(paste0("cuplyr.ordered.", nm)), "true")) attr(lv, "ordered") <- TRUE
-        levels[[nm]] <- lv
-      }
+  if (any(stamps)) {
+    nms <- info$names[stamps]
+    zones <- rep("UTC", length(nms))
+    arrow <- match("ARROW:schema", keys)
+    if (!is.na(arrow)) {
+      arrow <- parquet_arrow_tz(kv[[arrow]])
+      hit <- match(nms, arrow$names)
+      zones[!is.na(hit)] <- arrow$tz[hit[!is.na(hit)]]
     }
-    if (startsWith(ft, "TIMESTAMP_") && ft != "TIMESTAMP_DAYS") {
-      zone <- "UTC"
-      stored <- get(paste0("cuplyr.tz.", nm))
-      if (!is.null(stored) && identical(stored, "na")) {
-        zone <- NA_character_
-      } else if (!is.null(stored) && startsWith(stored, "z:")) {
-        zone <- substring(stored, 3L)
-      } else if (!is.null(arrow) && !is.na(hit <- match(nm, arrow$names))) {
-        zone <- arrow$tz[[hit]]
-      }
-      tz[[nm]] <- zone
-    }
+    stored <- unname(get("cuplyr.tz.", nms))
+    zoned <- !is.na(stored) & startsWith(stored, "z:")
+    zones[zoned] <- substring(stored[zoned], 3L)
+    zones[stored %in% "na"] <- NA_character_
+    tz <- stats::setNames(as.list(zones), nms)
   }
   list(levels = levels, tz = tz)
 }
@@ -208,22 +257,23 @@ parquet_footer_meta <- function(info) {
 parquet_schema_for <- function(cols, info, meta) {
   idx <- match(cols, info$names)
   ftypes <- info$types[idx]
-  types <- vapply(ftypes, parquet_type_map, character(1), USE.NAMES = FALSE)
+  types <- unname(parquet_types[ftypes])
+  types[is.na(types)] <- ftypes[is.na(types)]  # (as parquet_type_map(): the type stays as it is)
   lvls <- vector("list", length(cols))
   zones <- rep("UTC", length(cols))
-  for (k in seq_along(cols)) {
-    if (identical(ftypes[[k]], "STRING") && !is.null(l <- meta$levels[[cols[[k]]]])) {
-      types[[k]] <- "DICTIONARY32"
-      lvls[[k]] <- l
-    }
-    if (identical(types[[k]], "TIMESTAMP_MICROSECONDS")) {
-      zones[[k]] <- meta$tz[[cols[[k]]]] %||% "UTC"
-    }
-  }
+  # (a blank name finds nothing, as with `[[`: such a column has no factor levels or zone)
+  find <- function(x) replace(match(cols, names(x)), cols == "", NA_integer_)
+  hit <- find(meta$levels)
+  coded <- which(ftypes == "STRING" & !is.na(hit))
+  types[coded] <- "DICTIONARY32"
+  lvls[coded] <- meta$levels[hit[coded]]
+  hit <- find(meta$tz)
+  zoned <- which(types == "TIMESTAMP_MICROSECONDS" & !is.na(hit))
+  zones[zoned] <- vapply(meta$tz[hit[zoned]], identity, character(1))
   list(
     names = cols,
     types = types,
-    factor_levels = levels_from_positions(cols, lvls),
+    factor_levels = if (length(meta$levels) > 0L) levels_from_positions(cols, lvls),
     tz = tz_from_positions(cols, types, zones)
   )
 }
@@ -370,6 +420,10 @@ parquet_diff <- function(want, got) {
 #' (`columns =` names no column or is empty), `_file_emptied` (a file emptied
 #' after a `min()`/`max()` typed a plan from its footer), `_write` and
 #' `_compression`.
+#' A file with a page index whose pages don't fit their column chunk (its footer
+#' is intact) opens without an error and fails at the read with
+#' `cuplyr_error_parquet_invalid`, not when a lazy table is made. Only the
+#' columns that are read are held to this.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
 #' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky
@@ -474,8 +528,9 @@ parquet_diff <- function(want, got) {
 #' the variable exists, so any value, `0` included, turns the switch on. To turn
 #' it off, call `Sys.unsetenv("LIBCUDF_USE_DEBUG_STREAM_POOL")` after loading
 #' cuplyr and before the first `read_parquet_gpu()` or `write_parquet_gpu()`
-#' call in the session. A lazy `read_parquet_gpu()` counts too: it runs
-#' libcudf's reader when it is called. libcudf creates its stream pool once, so
+#' call in the session. A lazy `read_parquet_gpu()` counts too: it may run
+#' libcudf's reader when it is called (it does for a file whose footer cuplyr
+#' doesn't read itself). libcudf creates its stream pool once, so
 #' unsetting the variable later has no effect.
 #'
 #' @seealso [tbl_gpu()], [collect.tbl_gpu()]
@@ -518,19 +573,22 @@ new_scan_tbl <- function(scan, mode) {
     new_tbl_gpu(ptr = NULL, schema = schema, lazy_ops = ast_source(schema, scan = scan),
                 exec_mode = "lazy")
   } else {
-    new_tbl_gpu(ptr = lower_scan(scan, schema), schema = schema, exec_mode = "eager")
+    # (probed a moment ago; the read checks the names and types it gets once more)
+    new_tbl_gpu(ptr = lower_scan(scan, schema, probe = FALSE), schema = schema, exec_mode = "eager")
   }
 }
 
 # The scan record of `paths`: the footers probed, the files compared with each
 # other, the requested columns checked. Returns it with its R-facing `schema`.
 parquet_make_scan <- function(paths, columns) {
-  infos <- parquet_probe(paths)
+  probe <- parquet_probe(paths)
+  infos <- probe$infos
   metas <- lapply(infos, parquet_footer_meta)
   first <- parquet_fingerprint(infos[[1L]], metas[[1L]])
-  for (k in seq_along(paths)[-1L]) {
-    d <- parquet_diff(first, parquet_fingerprint(infos[[k]], metas[[k]]))
+  for (u in seq_along(infos)[-1L]) {
+    d <- parquet_diff(first, parquet_fingerprint(infos[[u]], metas[[u]]))
     if (!is.null(d)) {
+      k <- match(u, probe$which)
       abort_parquet("schema_mismatch",
                     sprintf("Parquet file '%s' does not have the columns of '%s'.", paths[[k]], paths[[1L]]),
                     paths[[k]], bullets = c(x = d))
@@ -552,8 +610,8 @@ parquet_make_scan <- function(paths, columns) {
     paths = paths,
     file_names = first$names,
     file_types = first$types,
-    nrow = sum(vapply(infos, function(i) i$nrow, numeric(1))),
-    row_groups = sum(vapply(infos, function(i) i$row_groups, integer(1))),
+    nrow = sum(probe$nrow),
+    row_groups = sum(probe$row_groups),
     columns = columns,
     predicates = list(),
     # columns whose footer statistics some file has malformed (scan_atom() never
@@ -564,40 +622,40 @@ parquet_make_scan <- function(paths, columns) {
   )
 }
 
-# Read a scan: probe the footers again, compare them with the scan's fingerprint,
-# read, normalise, report. `schema` is the R-facing schema of the columns the read
-# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
-# to the GPU table.
-lower_scan <- function(scan, schema) {
-  if (identical(scan$format, "csv")) {
-    return(csv_lower_scan(scan, schema))
-  }
+# Hold the files of a scan to what they were when it was opened: an error when one changed.
+# Returns list(nrow, stats_bad): their rows, and the columns whose statistics are untrusted
+# in the footers as they are now (the INT_MIN check of the read goes by these, not by the
+# open's).
+scan_check_files <- function(scan) {
   paths <- scan$paths
-  infos <- parquet_probe(paths)
+  probe <- parquet_probe(paths)
+  infos <- probe$infos
   want <- list(names = scan$file_names, types = scan$file_types, meta = scan$meta)
   pushed_cols <- unique(vapply(unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE),
                                function(a) a$col, character(1)))
-  for (k in seq_along(paths)) {
-    change <- parquet_diff(want, parquet_fingerprint(infos[[k]], parquet_footer_meta(infos[[k]])))
+  for (u in seq_along(infos)) {
+    change <- parquet_diff(want, parquet_fingerprint(infos[[u]], parquet_footer_meta(infos[[u]])))
     # a column whose conjunct went to the reader must still have statistics the
     # reader can use; the plan can't be rebuilt from here, so this is a change
     # of the file like any other
-    bad_now <- intersect(pushed_cols, infos[[k]]$stats_bad)
+    bad_now <- intersect(pushed_cols, infos[[u]]$stats_bad)
     if (is.null(change) && length(bad_now) > 0L) {
       change <- sprintf("The statistics of column%s %s are malformed now.",
                         if (length(bad_now) > 1L) "s" else "", paste0("`", bad_now, "`", collapse = ", "))
     }
     if (!is.null(change)) {
+      p <- paths[[match(u, probe$which)]]
       abort_parquet("schema_changed",
-                    sprintf("Parquet file '%s' changed after it was opened.", paths[[k]]),
-                    paths[[k]], bullets = c(x = change, i = "Call `read_parquet_gpu()` again."))
+                    sprintf("Parquet file '%s' changed after it was opened.", p),
+                    p, bullets = c(x = change, i = "Call `read_parquet_gpu()` again."))
     }
   }
 
   # A min()/max() type was decided from this file's non-zero footer count
   # (minmax_mark_scan()): dplyr gives a double for a zero-row input, so the plan's
   # type no longer holds if the rows are gone.
-  if (isTRUE(scan$typed_nonzero) && sum(vapply(infos, function(i) i$nrow, numeric(1))) == 0) {
+  nrow <- sum(probe$nrow)
+  if (isTRUE(scan$typed_nonzero) && nrow == 0) {
     abort_parquet("file_emptied",
                   sprintf("Parquet file%s %s changed after it was opened: it has no rows now.",
                           if (length(paths) > 1L) "s" else "", parquet_files_shown(paths)),
@@ -605,6 +663,22 @@ lower_scan <- function(scan, schema) {
                   bullets = c(x = "A min() or max() in this plan was typed from the rows the file had; dplyr types it differently for none.",
                               i = "Call `read_parquet_gpu()` again."))
   }
+  list(nrow = nrow,
+       stats_bad = unique(unlist(lapply(infos, function(i) i$stats_bad), use.names = FALSE)) %||% character())
+}
+
+# Read a scan: probe the footers again, compare them with the scan's fingerprint,
+# read, normalise, report. `schema` is the R-facing schema of the columns the read
+# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
+# to the GPU table. `probe = FALSE`: the scan was made from these footers just now.
+lower_scan <- function(scan, schema, probe = TRUE) {
+  if (identical(scan$format, "csv")) {
+    return(csv_lower_scan(scan, schema))
+  }
+  paths <- scan$paths
+  # (a scan made a moment ago has its open's verdict still; else the fresh one from the check)
+  stats_bad <- scan$stats_bad %||% character()
+  if (probe) stats_bad <- scan_check_files(scan)$stats_bad
 
   cols <- scan$columns %||% scan$file_names
   if (!identical(cols, schema$names)) {
@@ -614,7 +688,7 @@ lower_scan <- function(scan, schema) {
   ftypes <- scan$file_types[match(cols, scan$file_names)]
   # (a preview reads what the file holds and shows a placeholder for a type R
   # can't hold, as it does for any GPU column of such a type; no verb sees it)
-  bad <- which(!vapply(ftypes, parquet_type_supported, logical(1)))
+  bad <- which(!parquet_type_supported(ftypes))
   if (length(bad) > 0L && !isTRUE(scan$preview)) {
     j <- bad[[1L]]
     abort_parquet("unsupported_type",
@@ -628,7 +702,8 @@ lower_scan <- function(scan, schema) {
   atoms <- unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
   pushed <- vapply(scan$predicates, function(p) p$text, character(1))
   ptr <- tryCatch(
-    gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols),
+    gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
+                     ftypes, stats_bad),
     error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
   )
   parquet_raise_read_issues(ptr, cols, paths)
