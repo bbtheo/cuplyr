@@ -57,6 +57,10 @@ namespace cuplyr {
 //    over NA and "" cheaply, while a rank costs the same on every row.
 // 2. It is not made of short codes with many NA (kShortText): below 300,000 rows a rank of
 //    those saves at most 0.4 ms, and near the first limit it took up to 0.25 ms longer.
+// 3. Its distinct strings are not most of the work (kHeavyText), known once the key is encoded.
+//    A placeholder ("-", "none") in most rows adds rows and one distinct value, so it hides
+//    distinct text from the first limit: 1e5 rows, 95 % "-", the rest distinct 98 byte URLs,
+//    take 5.6 ms with the string sort and 19 ranked.
 //
 // Measured on an RTX 5070 at 1e4 to 1e6 rows. The length of the text sets no limit: long text
 // that repeats gains the most (100 values of 1,000 bytes, 1e4 rows: 65 ms, ranked 1.0).
@@ -78,6 +82,22 @@ struct ShortText {
     double bytes;          // per value, fewer than
 };
 constexpr ShortText kShortText = {300000, 0.25, 5};
+
+// Distinct strings that are too much to sort: more than `share` of the column's bytes, and on
+// average more than `times` as long as a row's string and longer than 8 bytes (shorter ones
+// sort fast). Without a placeholder the two lengths are about the same, so a key whose values
+// repeat evenly is never turned down here. The first line whose row count is reached applies;
+// the steps follow the string sort's own (it doubles between 200,000 and 250,000 rows).
+struct HeavyText {
+    cudf::size_type rows;
+    double share;
+    double times;
+};
+constexpr HeavyText kHeavyText[] = {
+    {250000, 0.05, 6},
+    {100000, 0.05, 2},
+    {0, 0.20, 2},
+};
 
 // The most distinct values a ranked key may have, for `n` rows of which `blank` are NA or
 // ""; 0: not ranked, whatever repeats.
@@ -120,6 +140,17 @@ inline bool rank_pays(const cudf::column_view& key) {
     return most > 0.0 && distinct - 1 <= most;  // (the estimate counted "" as one value)
 }
 
+// Whether `key`'s distinct strings, `values`, are too much to sort (kHeavyText).
+inline bool heavy_text(const cudf::column_view& key, const cudf::column_view& values) {
+    const HeavyText* limit = kHeavyText;
+    while (key.size() < limit->rows) ++limit;
+    const double all = text_bytes(key);
+    const double once = text_bytes(values);
+    const double filled = key.size() - key.null_count();
+    const double mean = once / values.size();
+    return mean > 8 && once > limit->share * all && mean * filled > limit->times * all;
+}
+
 // What a rank holds on a NA row of the key. Keep: null, as the key (a reader counts or
 // skips the nulls). Last / LastDescending: a rank past every other on the side the sort
 // puts last, the number of distinct strings for an ASCENDING key with nulls AFTER, -1 for
@@ -133,8 +164,8 @@ enum class RankNulls { Keep, Last, LastDescending };
 // string (byte) order, NA rows as `nulls` says: a key that sorts and ties exactly as
 // `key` does. Callers pass the key that leads the sort only. nullptr when `key` is not
 // text, has fewer rows than the route's threshold, has no value, does not pay by
-// rank_pays() (a threshold of 0 skips it), has codes that are not INT32, or the GPU has no
-// room: sort the text itself then.
+// rank_pays() or heavy_text() (a threshold of 0 skips both), has codes that are not INT32, or
+// the GPU has no room: sort the text itself then.
 //
 // Only a lack of GPU memory is absorbed (rmm::out_of_memory: what the pool, the async
 // resource and gpu_oom_inject() throw). Everything the route made is owned by
@@ -154,7 +185,9 @@ inline std::unique_ptr<cudf::column> text_rank(const cudf::column_view& key,
             const cudf::column_view dv = dict->view();
             // (the indices are INT32 for any string column: the rows are fewer than 2^31)
             if (dv.num_children() != 2 || dv.child(0).type().id() != cudf::type_id::INT32) return nullptr;
-            auto order = cudf::sorted_order(cudf::table_view({cudf::dictionary_column_view(dv).keys()}));
+            const cudf::column_view values = cudf::dictionary_column_view(dv).keys();
+            if (threshold > 0 && heavy_text(key, values)) return nullptr;
+            auto order = cudf::sorted_order(cudf::table_view({values}));
             auto rank = cudf::sorted_order(cudf::table_view({order->view()}));  // the inverse permutation
             distinct = order->size();
             // (gather() refuses a map with nulls, and the index under a null row can be anything)

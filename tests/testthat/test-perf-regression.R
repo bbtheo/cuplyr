@@ -1329,6 +1329,26 @@ test_that("perf: arrange_text_short_na_eager", {
   }, calibration = "kernel")
 })
 
+# 95 % "-", the rest distinct 98 byte URLs: 5 % of the values are distinct, but ranking this
+# key took 3.4 times as long as the string sort (5.6 ms), nearly all of it in the sort of the
+# distinct strings. The check after the encode must turn it down.
+test_that("perf: arrange_text_placeholder_eager", {
+  skip_if_no_gpu()
+  set.seed(20261229)
+  g <- rep("-", 1e5)
+  g[sample.int(1e5, 5e3)] <- sprintf(
+    "https://www.example.com/shop/en/products/outdoor/camping/tents/detail?ref=newsletter&item=%08d",
+    sample.int(1e8, 5e3)
+  )
+  gpu_df <- tbl_gpu(data.frame(g = g, y = runif(1e5)), lazy = FALSE)
+
+  expect_no_perf_regression("arrange_text_placeholder_eager", function() {
+    out <- dplyr::arrange(gpu_df, g)
+    gpu_sync()
+    out
+  }, calibration = "kernel")
+})
+
 test_that("perf: summarise_sorted_keys_eager", {
   skip_if_no_gpu()
   gpu_df <- dplyr::group_by(tbl_gpu(perf_sorted_df(), lazy = FALSE), k)

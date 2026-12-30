@@ -800,6 +800,20 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   is not ranked either (`kShortText`): a rank of such codes changes the sort by a few tenths of a
   millisecond at most, up or down.
 
+  A placeholder such as `"-"` in most rows adds rows and one distinct value, so distinct text
+  beside it passes these limits, and nearly all of a rank's time goes into sorting distinct
+  strings. `heavy_text()` therefore looks again once the key is encoded, before its strings are
+  sorted, and returns to the string sort when the distinct strings are longer than 8 bytes on
+  average and both of these hold (`kHeavyText`):
+
+  | rows from | they hold more of the text's bytes than | and are, on average, longer than a row's string |
+  |---|---|---|
+  | 250,000 | 5 % | 6 times |
+  | 100,000 | 5 % | twice |
+  | 10,000 | 20 % | twice |
+
+  Without a placeholder the two average lengths are about equal, so ordinary keys never meet it.
+
   The checks run cheapest first: the `NA` count, the length of short text with many `NA` (one
   offset read back), one `approx_distinct_count()`, and only for a key that passes it the count of
   `""` (runs of equal offsets, `unique_count()`). The estimate
@@ -811,18 +825,25 @@ group by, and skips the work when they are in order (`sorted_path.hpp`, `sorted_
   (RTX 5070). What is left, `arrange()` against the string sort alone:
   - A refused key pays for the checks: 0.04 to 0.12 ms for text of up to 25 bytes (at 1e4 rows
     up to 14 %), or 0.07 to 0.2 ms when it is mostly `""` (up to 22 %, 1e4 rows of 8 bytes).
-  - The length of the text sets no limit. The estimate reads every byte, about 5 us per MB, so
+  - The length of the text sets no limit. The estimate reads every byte, 5 to 8 us per MB, so
     long text whose values are all distinct takes 1.1 to 1.4x as long at 1,000 bytes and up to 2x
     at 10,000 (at most 2.4 ms more, 1e4 to 4e5 rows). Long text that repeats gains the most:
-    1e4 rows of 100 values of 1,000 bytes take 0.9 ms ranked instead of 65.
+    1e4 rows of 100 values of 1,000 bytes take 1.0 ms ranked instead of 65.
   - Ranked text without a frequent short value is at most 3 % slower from 8 bytes on, or 6 % if it
     has a long common start and half the rows are `NA` (98-byte URLs, 2e5 rows: 1.2 ms). Codes of
     4 and 5 bytes near the limit take up to 11 % longer (at most 0.25 ms). Codes that `kShortText`
     turns down pay 0.02 ms; with few distinct values a rank would save them up to 0.4 ms.
-  - A placeholder such as `"-"` or `"none"` in most rows is a value like any other. If the
-    rest is all or mostly distinct the key is still ranked: up to 2.6x for 25-byte text (1.6 ms,
-    ranked 4.1, at 1e5 rows; 1.8x at 1e6), up to 1.5x for 8-byte text. If the rest repeats, the
-    rank wins as usual.
+  - A key that `heavy_text()` turns down also paid for its encode: 0.2 to 0.3 ms up to 3e5 rows,
+    0.3 to 0.6 from 5e5 on. That is 2 to 12 % for 61 and 98-byte URLs beside `"-"` (1e5 rows, 95 %
+    `"-"`, 98 bytes: 5.9 ms, the string sort 5.6, ranked 19), and up to 1.3x where the sort takes
+    about 1 ms or less.
+  - Placeholders it leaves ranked: beside distinct 8-byte text up to 1.45x (0.35 ms); 55 to 75 % of
+    1e6 rows beside distinct text of 25 bytes or more 1.05 to 1.12x (at most 6 ms of 50; at 5e5
+    rows the same keys gain a fifth to a third); a placeholder of 9 bytes at 5e5 rows up to 1.2x
+    (2.5 ms).
+  - Gains it gives up: 90 % `"-"` at 1e6 rows (61-byte URLs, 30 % of them distinct: 18.5 ms, ranked
+    14.4), and text that differs in its first bytes, which sorts fast at any length (40 bytes, 1e6
+    rows, 90 % `"-"`: 4.0 ms, ranked 1.8, the string sort 3.5).
   In `arrange()` and as a window's group key a NA row takes a rank past the others on the side
   the key sorts last (the number of distinct strings ascending, -1 descending), so the rank has
   no null mask. Where the rank is the only sort key (`arrange(g)`, `group_by(g)` without an

@@ -10,7 +10,9 @@
 # values allowed steps up with the row count and down with the rows that are NA or ""
 # (kRankLimits), and a key more than half NA or "" is never ranked, because the string sort
 # passes over such rows cheaply. Below 300,000 rows short codes with many NA are not ranked
-# either (kShortText).
+# either (kShortText). At any size a key is not ranked when its distinct strings hold
+# much of its text and are far longer than its average row (kHeavyText): that is what a
+# placeholder such as "-" in most rows looks like.
 
 # Every leading text key with a value ranked, whatever its distinct share.
 t409na_force <- function(env = parent.frame()) {
@@ -226,4 +228,65 @@ test_that("the limits read text with 64-bit offsets", {
   # the length of short codes
   t409na_expect_key(t409na_codes(20000L, 0.3, 4L), 0, "4 bytes")
   t409na_expect_key(t409na_codes(20000L, 0.3, 5L), 1, "5 bytes")
+})
+
+# `word` in a share `share` of `n` rows; of the others a share `distinct` is distinct text, a
+# number of 8 digits after `start`.
+t409na_placeholder <- function(n, share, distinct, word = "-", start = "customer-account-", seed = 4096) {
+  withr::local_seed(seed)
+  k <- round(n * (1 - share))
+  pool <- sprintf("%s%08d", start, sample.int(1e8, round(k * distinct)))
+  g <- rep(word, n)
+  g[sample.int(n, k)] <- sample(c(pool, sample(pool, k - length(pool), TRUE)))
+  tibble::tibble(i = seq_len(n), g = g)
+}
+
+test_that("a placeholder: how much of the text the distinct strings may hold", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # each key passes the limit on distinct values, and its distinct strings are 7 times as
+  # long as its average row (25 bytes, 3.4); they hold 0.74 * `distinct` of the text
+  expect_share <- function(n, distinct, hits) {
+    t409na_expect_key(t409na_placeholder(n, 0.9, distinct), hits, sprintf("%d rows, %g distinct", n, distinct))
+  }
+  # a fifth of the text below 100,000 rows
+  expect_share(20000L, 0.2, 1)
+  expect_share(20000L, 0.4, 0)
+  # a twentieth from there
+  expect_share(90000L, 0.12, 1)
+  expect_share(110000L, 0.12, 0)
+  expect_share(110000L, 0.04, 1)
+  expect_share(260000L, 0.12, 0)
+  expect_share(260000L, 0.04, 1)
+  expect_share(520000L, 0.6, 0)
+  # threshold 0 skips the limit
+  gpu_sorted_min_rows(c(text_rank = 0L))
+  expect_share(20000L, 0.4, 1)
+})
+
+test_that("a placeholder: how much longer than the average row the distinct strings may be", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  # below 250,000 rows twice as long: a placeholder of 17 bytes beside text of 25, and of 7
+  t409na_expect_key(t409na_placeholder(110000L, 0.9, 0.65, "not available yet"), 1, "1.4 times")
+  t409na_expect_key(t409na_placeholder(110000L, 0.9, 0.65, "not set"), 0, "2.8 times")
+  # from there six times: four fifths "-", and nine tenths
+  t409na_expect_key(t409na_placeholder(240000L, 0.8, 0.3), 0, "4.3 times, 240,000 rows")
+  t409na_expect_key(t409na_placeholder(260000L, 0.8, 0.3), 1, "4.3 times, 260,000 rows")
+  t409na_expect_key(t409na_placeholder(260000L, 0.9, 0.6), 0, "7.4 times, 260,000 rows")
+  t409na_expect_key(t409na_placeholder(520000L, 0.8, 1), 1, "4.3 times, 520,000 rows")
+  # strings of 8 bytes sort fast enough, 9 bytes do not
+  t409na_expect_key(t409na_placeholder(20000L, 0.95, 1, start = ""), 1, "8 bytes")
+  t409na_expect_key(t409na_placeholder(20000L, 0.95, 1, start = "x"), 0, "9 bytes")
+})
+
+test_that("a placeholder is judged by its bytes with 64-bit offsets too", {
+  skip_if_no_gpu()
+  t409na_force()
+  gpu_sorted_min_rows(c(text_rank = 10000L))
+  withr::local_envvar(LIBCUDF_LARGE_STRINGS_THRESHOLD = "1")
+  t409na_expect_key(t409na_placeholder(20000L, 0.9, 0.2), 1, "a seventh of the text")
+  t409na_expect_key(t409na_placeholder(20000L, 0.9, 0.4), 0, "three tenths of the text")
 })
