@@ -53,12 +53,6 @@ using cudf::io::parquet::ColumnChunkMetaData;
 using cudf::io::parquet::Compression;
 using cudf::io::parquet::FileMetaData;
 
-#if CUPLYR_CUDF_NEW_API
-using ds_stream = cuda::stream_ref;
-#else
-using ds_stream = rmm::cuda_stream_view;
-#endif
-
 constexpr size_t kSlotBytes = size_t(5) << 18;    // a pinned slot (1.25 MB); a larger page goes through the heap
 constexpr size_t kUnitBytes = size_t(512) << 10;  // pages are handed out in runs of about this much output
 constexpr size_t kReadAhead = size_t(128) << 10;
@@ -631,7 +625,7 @@ public:
     bool supports_device_read() const override { return true; }
     bool is_device_read_preferred(size_t) const override { return true; }
     // Only noted here; the work of all ranges is done when the first future is waited for.
-    std::future<size_t> device_read_async(size_t offset, size_t size, uint8_t* dst, ds_stream stream) override {
+    std::future<size_t> device_read_async(size_t offset, size_t size, uint8_t* dst, datasource_stream stream) override {
         if (offset + size <= file_->size()) {
             // (small ranges are cheaper together than one by one)
             if (file_->is_device_read_preferred(size)) work_->own.push_back(file_->device_read_async(offset, size, dst, stream));
@@ -652,10 +646,10 @@ public:
             return size;
         });
     }
-    size_t device_read(size_t offset, size_t size, uint8_t* dst, ds_stream stream) override {
+    size_t device_read(size_t offset, size_t size, uint8_t* dst, datasource_stream stream) override {
         return device_read_async(offset, size, dst, stream).get();
     }
-    std::unique_ptr<buffer> device_read(size_t offset, size_t size, ds_stream stream) override {
+    std::unique_ptr<buffer> device_read(size_t offset, size_t size, datasource_stream stream) override {
         rmm::device_buffer out(size, stream);
         device_read(offset, size, static_cast<uint8_t*>(out.data()), stream);
         return buffer::create(std::move(out));

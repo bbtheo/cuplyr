@@ -75,6 +75,14 @@ inline cudaStream_t raw_stream(Stream const& stream) {
   }
 }
 
+// The stream type in the virtual functions of cudf::io::datasource, for a class that
+// overrides them: cuda::stream_ref on 26.10, rmm::cuda_stream_view on 26.02.
+#if CUPLYR_CUDF_NEW_API
+using datasource_stream = cuda::stream_ref;
+#else
+using datasource_stream = rmm::cuda_stream_view;
+#endif
+
 // A filtered_join whose hash set is built from `build` (probed with semi_join()
 // / anti_join()). 26.02 takes a set_as_build_table argument (cuplyr always
 // passes RIGHT: LEFT is unimplemented there); 26.10 removed it and requires the
