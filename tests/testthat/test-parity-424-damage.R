@@ -6,13 +6,12 @@
 test_that("damaged gzip members are an error or the right values, the same with every number of threads", {
   skip_if_no_gpu()
   # one page of 100 members, one INT64 column, 1 to 513
-  src <- normalizePath(pq_fixture("gzip_members_long.parquet"))
-  b <- readBin(src, "raw", file.size(src))
+  b <- ph_bytes("gzip_members_long")
   footer <- sum(as.integer(b[length(b) - 7:4]) * 256^(0:3)) + 8
   f <- withr::local_tempfile(fileext = ".parquet")
   read <- function(threads) {
-    withr::local_options(cuplyr.parquet_host_threads = threads)
-    tryCatch(as.numeric(as.character(collect(read_parquet_gpu(f, lazy = FALSE))[[1L]])), error = function(e) class(e)[[1L]])
+    got <- ph_read(f, threads = threads)
+    got$class %||% got$data[[1L]]
   }
   refused <- 0L
   for (i in 1:60) {
@@ -40,8 +39,7 @@ test_that("bytes after the last member and an empty last member are ignored, as 
   # The page's bytes as gzip members of our own (gzfile() writes them), in the fixture's file:
   # the page header's compressed size and the footer's offsets can't change, so the members
   # have to fit into the old page, and the rest is filled.
-  src <- normalizePath(pq_fixture("gzip_members_long.parquet"))
-  b <- readBin(src, "raw", file.size(src))
+  b <- ph_bytes("gzip_members_long")
   starts <- which(b[-length(b)] == as.raw(0x1f) & b[-1L] == as.raw(0x8b))
   page <- starts[[1L]]
   member <- function(bytes) {
@@ -69,8 +67,7 @@ test_that("bytes after the last member and an empty last member are ignored, as 
     f <- withr::local_tempfile(fileext = ".parquet")
     writeBin(x, f)
     for (threads in c(4, 0)) {
-      withr::local_options(cuplyr.parquet_host_threads = threads)
-      expect_identical(as.numeric(as.character(collect(read_parquet_gpu(f))[[1L]])), as.numeric(1:513))
+      expect_identical(ph_read(f, threads = threads)$data[[1L]], as.numeric(1:513))
     }
   }
 })
