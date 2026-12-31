@@ -1030,7 +1030,8 @@ struct FilesRead {
 // that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
 // they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
 // has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
-// (with fewer, the strings are faster for many factors or many files), also when some of their row groups are read.
+// (with fewer, the strings are faster for many factors or many files): all rows of the files that are read, also when
+// only some of their row groups are. With `want` those are the files that hold its rows.
 //
 // With `want` only the row groups that hold its rows are read. The others are taken out of each new parse of the
 // footers, before anything looks at them, so the numbers of the groups in `host.several` stay what they are when the

@@ -418,9 +418,29 @@ test_that("rows spread over a file of large pages come from pages", {
     rows <- round(seq(1, n, length.out = m))
     whole <- pw_run(f, function(x) slice(x, rows), "file")$data
     expect_identical(as.numeric(as.character(whole$i)), rows)
-    got <- pw_run(f, function(x) slice(x, rows))
+    got <- pw_run(f, function(x) slice(x, rows), "rule")
     expect_identical(got$data, whole, info = m)
     expect_identical(got$route, "pages", info = m)
+  }
+})
+
+test_that("rows spread over a file of many number columns come from the whole file, unless snappy left them as they were", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  # (by the footer and a page header per column, as above: no time is measured)
+  n <- 600000
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  rows <- round(seq(1, n, length.out = 500))
+  # doubles whose first bytes repeat take the CPU long; integers all over their range are copied
+  columns <- c(file = "(hash(i + %d) %% 1000000000) / 7.0 AS v%d", pages = "(hash(i + %d) %% 1000000)::INTEGER AS v%d")
+  for (route in names(columns)) {
+    f <- withr::local_tempfile(fileext = ".parquet")
+    values <- paste(sprintf(columns[[route]], 1:12 * 1000003L, 1:12), collapse = ", ")
+    DBI::dbExecute(con, sprintf("COPY (SELECT %s FROM range(%d) r(i)) TO '%s' (FORMAT parquet)", values, as.integer(n), f))
+    got <- pw_run(f, function(x) slice(x, rows), "rule")
+    expect_identical(got$route, route)
+    expect_identical(got$data, pw_run(f, function(x) slice(x, rows), if (route == "file") "pages" else "file")$data, info = route)
   }
 })
 
@@ -510,6 +530,8 @@ test_that("factors of some row groups come as they do for the whole file", {
   withr::defer(parquet_dictionary_rows(old))
   invisible(pw_run(f, identity, "file"))
   whole <- parquet_last_read()$dictionaries
+  # (older ones don't have the option)
+  expect_identical(whole, as.integer(package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10"))
   got <- pw_run(f, function(x) head(x, 2500), "groups")
   expect_identical(got$data, d[1:2500, ])
   expect_identical(got$rows_read, 3000)

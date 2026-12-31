@@ -125,6 +125,7 @@ struct Group {
 struct Column {
     rows::Kind kind;
     size_t at = 0;                             // among the file's columns
+    double n_levels = 0;                       // (factors)
     std::unique_ptr<rows::Levels> levels;      // (factors)
     std::unique_ptr<uint8_t[]> values, valid;  // (not cleared: the threads that fill them touch them first)
     size_t nulls = 0, chars = 0;
@@ -145,28 +146,40 @@ struct Task {
 
 constexpr size_t kWholeChunk = size_t(128) << 10;  // a chunk of no more bytes is read in one go anyway
 
+// Snappy data is a stretch of new bytes and a copy of earlier ones by turns. Such a pair takes a while (5 ns on the host, 37 on
+// one thread of the GPU), however few bytes it copies. This is the most pairs there can be for a byte of the page, about, by how
+// small it got: a pair saves a byte or more, it takes some 5 bytes itself, and there was never more than one for 8 bytes, which
+// is what numbers whose first bytes repeat have. (Counted in the pages of 30 files.)
+double snappy_pairs(const FooterChunk& c) {
+    const double ratio = double(c.len) / double(c.unc);
+    return std::max(0.0, std::min({0.125, 1 - ratio, ratio / 5}));
+}
 // What the pages take, in ms on one thread: by page, and by MB of it decompressed.
 struct PageCost { double each, mb; };
 PageCost page_cost(const FooterChunk& c) {
     switch (Compression(c.codec)) {
-    // (what doesn't get smaller is copied)
-    case Compression::SNAPPY: return {0, 0.05 + 0.35 * std::clamp(10 * (1 - double(c.len) / double(c.unc)), 0.0, 1.0)};
+    case Compression::SNAPPY: return {0, 0.05 + 5 * snappy_pairs(c)};
     case Compression::GZIP: return {0.0007, 2.5};
-    case Compression::ZSTD: return {0.001, 0.65};
+    case Compression::ZSTD: return {0.001, 0.7};
     default: return {0, 0.05};
     }
 }
 // The rest: a chunk; a page header, and an MB read, from memory or from a disk; a row of a page that is read (its level; its
-// index or its length too), a range of them, and a row that is made.
+// index or its length too), a range of them, and a row that is made; and to find a string among the levels of a factor.
 constexpr double kChunkMs = 0.0025, kHeaderMs = 0.001, kColdHeaderMs = 0.1, kReadMB = 0.1, kColdMB = 0.25;
-constexpr double kRowMs = 0.6e-6, kCodedRowMs = 1.6e-6, kRangeMs = 1.5e-5, kMadeMs = 1.5e-6, kMadeTextMs = 5e-6;
+constexpr double kRowMs = 0.6e-6, kCodedRowMs = 1.6e-6, kRangeMs = 1.5e-5, kMadeMs = 1.5e-6, kMadeTextMs = 5e-6,
+                 kFindMs = 2.8e-5;
 // All of it: at least this; what another thread adds to the first (on a slower core, as many computers have them); the
-// upload, by MB; a level of a factor, to be looked up by its text.
-constexpr double kPagesMs = 0.4, kHelper = 0.85, kSendMB = 0.15, kLevelMs = 1.45e-4;
+// upload, by MB; a level of a factor, to be found by its text.
+constexpr double kPagesMs = 0.4, kHelper = 0.85, kSendMB = 0.15, kLevelMs = 1.2e-4;
 
-double page_ms(const FooterChunk& chunk, const Column& c, double bytes, double rows) {
+// A page with so many bytes and rows, or a dictionary of so many strings. (All strings of a factor are looked up, whichever
+// rows are wanted: those of the dictionary, or those of the page where there is none.)
+double page_ms(const FooterChunk& chunk, const Column& c, double bytes, double rows, double strings) {
     const PageCost cost = page_cost(chunk);
-    return cost.each + cost.mb * bytes / 1e6 + (chunk.data_at > chunk.at || c.kind.physical == rows::kBytes ? kCodedRowMs : kRowMs) * rows;
+    const bool coded = chunk.data_at > chunk.at;
+    const double finds = c.kind.make == rows::Make::Factor ? strings + (coded ? 0 : rows) : 0;
+    return cost.each + cost.mb * bytes / 1e6 + (coded || c.kind.physical == rows::kBytes ? kCodedRowMs : kRowMs) * rows + kFindMs * finds;
 }
 
 // Sets a chunk's `ms` and `whole`, by its data pages (about equally large) that hold wanted rows.
@@ -187,34 +200,46 @@ void estimate(Task& t, bool cold) {
     const double headers = (cold ? kColdHeaderMs : kHeaderMs) * (last + 1), mb = (cold ? kColdMB : kReadMB) * double(c.len) / 1e6;
     const double whole = mb + (cold ? kColdHeaderMs / 20 : 0), apart = headers + mb * (dict + data * hit / pages) / double(c.unc);
     t.whole = whole <= apart || size_t(c.len) <= kWholeChunk;
-    t.ms = kChunkMs + (t.whole ? whole : apart) + kRangeMs * double(t.group->ranges.size()) + page_ms(c, *t.column, dict, 0) +
-           hit * page_ms(c, *t.column, data / pages, rows) +
+    t.ms = kChunkMs + (t.whole ? whole : apart) + kRangeMs * double(t.group->ranges.size()) +
+           page_ms(c, *t.column, dict, 0, std::min(t.column->n_levels, dict / 8)) + hit * page_ms(c, *t.column, data / pages, rows, 0) +
            (t.column->kind.make == rows::Make::Text ? kMadeTextMs : kMadeMs) * double(t.group->count);
 }
 
 // What the read of the same row groups takes, rather less than more: a base; the chunks of the footers, and of those row
-// groups; columns; files; an MB; the largest page, which one thread of the GPU decompresses unless the host does; the largest
-// dictionary of text and the most indices into one in a page, which one thread goes through; a level of a factor. The host's time doesn't differ
-// much from one computer to the next, and a slower GPU than the one this was fitted on (an RTX 5070) makes it too little, so
-// that row groups are read where the pages were a bit faster.
+// groups; columns; files; a level of a factor; by codec an MB in the file and one of what it holds. And what a single thread of
+// the GPU goes through, of which only the longest counts: a page to decompress (by its pairs in snappy, else by its MB; at
+// most the time in which the host would do it); the most indices of text in a page; the largest dictionary of text; the strings of a page
+// that has them itself. Instead of the last two the host may rewrite all such chunks (parquet_host_pages.cpp). Its time doesn't
+// differ much from one computer to the next, and a slower GPU than the one this was fitted on (an RTX 5070) makes it too
+// little, so that row groups are read where the pages were a bit faster.
 double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, size_t footer_chunks, double levels, bool cold) {
     double ms = 1.2 + 0.0005 * double(footer_chunks + tasks.size()) + 0.006 * double(n_cols) + 0.02 * double(n_files) + 1.2e-4 * levels;
-    double largest = 0, walk = 0;
+    double page = 0, indices = 0, dict = 0, rewrite_coded = 0, strings = 0, chars = 0, rewrite = 0;
     for (const Task& t : tasks) {
         const FooterChunk& c = *t.chunk;
-        const auto codec = Compression(c.codec);
-        const double mb = double(c.unc) / 1e6;
-        if (t.pages > 0) {  // (else they may be small)
-            if (codec != Compression::UNCOMPRESSED) largest = std::max(largest, mb / t.pages);
-            if (t.column->kind.physical == rows::kBytes && c.data_at > c.at) {
-                const double dict = mb * double(c.data_at - c.at) / double(c.len);
-                walk = std::max(walk, std::min(2.5, 5 * dict) + 1.6e-5 * double(c.values) / t.pages);  // (a large one the host may rewrite)
-            }
+        const bool text = t.column->kind.physical == rows::kBytes, coded = c.data_at > c.at;
+        const double mb = double(c.unc) / 1e6, packed = double(c.len) / 1e6;
+        const double each = t.pages > 0 ? 1 / t.pages : 0;  // (0: not known, so they may be small)
+        double one = 0;
+        switch (Compression(c.codec)) {
+        case Compression::SNAPPY: ms += 0.1 * packed + 0.02 * mb, one = std::min(4.5, 37 * snappy_pairs(c) * mb * each); break;
+        case Compression::ZSTD: ms += 0.1 * packed + 0.07 * mb, one = std::min(4.5, 4.5 * mb * each); break;
+        case Compression::GZIP: ms += 0.8 * mb, one = std::min(1.8, 1.5 * mb * each); break;
+        default: ms += 0.12 * mb;
         }
-        ms += mb * (codec == Compression::GZIP ? 0.8 : codec == Compression::ZSTD ? 0.22 : codec == Compression::SNAPPY ? 0.14 : 0.12);
-        if (cold) ms += 0.1 * double(c.len) / 1e6;  // (the disk works beside it)
+        const double anew = 0.13 * mb + 2.6e-6 * double(c.values);  // (with its decompression)
+        if (text && !coded) {
+            strings = std::max(strings, 7e-5 * double(c.values) * each), chars += 0.08 * mb, rewrite += anew;
+        } else {
+            page = std::max(page, one);
+        }
+        if (text && coded && t.pages > 0) {
+            indices = std::max(indices, 1.6e-5 * double(c.values) * each);
+            dict = std::max(dict, 7 * mb * double(c.data_at - c.at) / double(c.len)), rewrite_coded += anew / 2;
+        }
+        if (cold) ms += 0.1 * packed;  // (the disk works beside it)
     }
-    return ms + std::min(1.8, 1.5 * largest) + walk;
+    return ms + page + indices + std::min(dict, rewrite_coded) + std::min(strings + chars, rewrite);
 }
 
 // ---------------------------------------------------------------- reading a chunk
@@ -267,7 +292,8 @@ private:
     const uint8_t* page(const Page& pg, const uint8_t*& in, Buffer& read, Buffer& raw) {
         const size_t n = pg.comp - pg.raw, want = pg.unc - pg.raw;
         if (pg.packed && codec_ != Compression::UNCOMPRESSED ? want / most_per_byte(codec_) > n : want != n) throw PageError{"a page of an impossible size"};
-        const double ms = page_ms(chunk_, column_, double(want), double(pg.kind == 7 ? 0 : pg.values));
+        const double ms = page_ms(chunk_, column_, double(want), double(pg.kind == 7 ? 0 : pg.values),
+                                  double(pg.kind == 7 ? pg.strings : 0));
         if (spent_.fetch_add(ms, std::memory_order_relaxed) + ms > most_) throw NotHere{};
         if (whole_) {
             in = whole_ + (pg.in - from_);
@@ -459,7 +485,7 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     size_t footer_chunks = 0;
     for (const auto& p : places) footer_chunks += p.chunks.size();
     for (size_t j = 0; j < n_cols; ++j) {
-        if (req.levels[j]) levels += double(Rf_xlength(req.levels[j]));
+        if (req.levels[j]) levels += cols[j].n_levels = double(Rf_xlength(req.levels[j]));
         out_mb += double(n * cols[j].kind.width) / 1e6;
     }
     for (const Task& t : tasks) {
