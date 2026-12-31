@@ -998,6 +998,22 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
     them it rewrote.
+- **Factors come as dictionaries** when they are the only text of a read (libcudf 26.10,
+  `output_dict_columns`; 26.02 has no such option). libcudf then gives the distinct strings and an index per
+  row, and `dictionary_to_codes()` looks the strings up among the levels: no string per row is made, which is
+  most of a factor's GPU memory and part of its time.
+  - *When*: libcudf's option holds for every flat text column, and with a filter it makes the strings first, so
+    `gpu_parquet_read()` offers the factors only without other text and without a pushed condition.
+    `all_dictionary_coded()` decides from the footers, at each parse in `read_files()`: a chunk with pages of
+    values keeps the whole read on strings, because libcudf would make the strings and then a dictionary of them. A
+    chunk of nothing but nulls has no dictionary either and makes libcudf do that for its column, but the read goes on
+    for the sake of the other factors. A false footer costs time and memory, never a value.
+  - *The host* (`HostRequest::codes`): such chunks may be decompressed there but are never rewritten, since that
+    takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it. The one layout
+    this is slower for is a page of about a million rows (DuckDB with a row group that large).
+  - *What the file can get wrong*: a key that is no level is an error only if a row has it. An index past the keys
+    gives null, and a null more than libcudf reported is the same error.
+  - `parquet_last_read()$dictionaries` counts the factor columns that came this way.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
   type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are

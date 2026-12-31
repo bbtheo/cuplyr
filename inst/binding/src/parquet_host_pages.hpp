@@ -67,6 +67,7 @@ struct HostRequest {
     std::vector<HostChunkId> several;  // the chunks libcudf would decompress in part, as far as known
     HostUse use = HostUse::Rule;
     int threads = 0;                   // the most to use; 0: none but the caller's
+    bool codes = false;                // libcudf gives all text as dictionaries: none is rewritten
 };
 
 // Thrown from the read: chunks that were left to libcudf and that it would decompress in part. The read has

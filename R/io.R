@@ -389,8 +389,8 @@ parquet_diff <- function(want, got) {
 #' (class `cuplyr_warning_parquet_factor_na_level`, naming the column) and the
 #' column reads back as strings, with the missing value as `NA`.
 #' **A factor written by `arrow::write_parquet()` reads as a string
-#' column**: arrow keeps the levels in the parquet dictionary pages, which
-#' libcudf does not expose. If you need the factor, convert it afterwards, e.g.
+#' column**: arrow does not write the levels into the footer the way cuplyr
+#' does. If you need the factor, convert it afterwards, e.g.
 #' `mutate(f = factor(f, levels = ...))` on the collected data.
 #'
 #' ## Time zones
@@ -749,8 +749,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   bloom <- attr(ptr, "row_groups_after_bloom", exact = TRUE)
   host_chunks <- attr(ptr, "host_chunks", exact = TRUE)
   host_text <- attr(ptr, "host_text", exact = TRUE)
+  dictionaries <- attr(ptr, "dictionaries", exact = TRUE)
   for (a in c("rows_read", "row_groups_total", "row_groups_after_stats", "row_groups_after_bloom", "host_chunks",
-              "host_text", "lossy", "u64_over", "dec_over", "bad_factor")) {
+              "host_text", "dictionaries", "lossy", "u64_over", "dec_over", "bad_factor")) {
     attr(ptr, a) <- NULL
   }
 
@@ -764,7 +765,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
     row_groups_after_bloom = bloom,
     # column chunks made on the host, and how many of them were text it rewrote
     host_chunks = host_chunks,
-    host_text = host_text
+    host_text = host_text,
+    # factor columns that came as the file's dictionaries, not as a string per row
+    dictionaries = dictionaries
   )
   ptr
 }

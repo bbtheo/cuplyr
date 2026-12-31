@@ -568,6 +568,18 @@
   file read in about 7 ms instead of 25, and from a file laid out as arrow's in 7
   instead of 17 (#411).
 
+* `read_parquet_gpu()` reads factors with less GPU memory and in less time: it
+  looks up the levels of the distinct values that the file stores once, and no
+  longer makes a string for every row. On an RTX 5070 a factor of 500 levels and
+  1e6 rows needs 8 MB of GPU memory while it is read instead of 37 and takes 1.9
+  ms instead of 2.4, and ten factors need 59 MB instead of 156 and take 5.3 ms
+  instead of 7.2. Only reads whose text columns are all factors gain (choose them
+  with `columns =` or `select()`), and only with libcudf 26.10. A read that also
+  has a character column, a read with a `filter()` on a number or date that the
+  reader applies, and a factor with so many or such long levels that the file
+  doesn't store them once are read as before. Values, levels and errors are
+  unchanged (#411).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each

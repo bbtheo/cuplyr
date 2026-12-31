@@ -168,4 +168,14 @@ inline void parquet_builder_column_names(cudf::io::parquet_reader_options_builde
 #endif
 }
 
+// Ask for flat text columns as dictionaries (26.10); false where libcudf can't.
+inline bool parquet_output_dictionaries([[maybe_unused]] cudf::io::parquet_reader_options& options) {
+#if CUPLYR_CUDF_NEW_API
+  options.enable_output_dict_columns(true);
+  return true;
+#else
+  return false;
+#endif
+}
+
 }  // namespace cuplyr

@@ -81,8 +81,8 @@ cannot tell that level from a missing value, so \code{write_parquet_gpu()} warns
 (class \code{cuplyr_warning_parquet_factor_na_level}, naming the column) and the
 column reads back as strings, with the missing value as \code{NA}.
 \strong{A factor written by \code{arrow::write_parquet()} reads as a string
-column}: arrow keeps the levels in the parquet dictionary pages, which
-libcudf does not expose. If you need the factor, convert it afterwards, e.g.
+column}: arrow does not write the levels into the footer the way cuplyr
+does. If you need the factor, convert it afterwards, e.g.
 \code{mutate(f = factor(f, levels = ...))} on the collected data.
 }
 
