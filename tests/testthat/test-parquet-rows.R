@@ -293,10 +293,49 @@ test_that("files that aren't in memory yet give the same", {
   d <- data.frame(id = seq_len(n), s = sprintf("text %d", seq_len(n)))
   f <- file.path(dir, "cold.parquet")
   write_parquet_gpu(tbl_gpu(d), f, row_group_size = 60000)
-  for (rows in list(1:3, c(1, 100000, 200000), 1:190000)) {
-    ph_evict(f)
-    expect_identical(pw_run(f, function(x) slice(x, rows), "rule")$data, `rownames<-`(d[rows, ], NULL))
+  withr::defer(gpu_parquet_host_simulate("none"))
+  # (with "threads" none starts, so nothing is asked of the disk ahead)
+  for (what in c("none", "threads")) {
+    gpu_parquet_host_simulate(what)
+    for (threads in c(4, 1)) {
+      withr::local_options(cuplyr.parquet_host_threads = threads)
+      for (rows in list(1:3, c(1, 100000, 200000), 1:190000)) {
+        ph_evict(f)
+        expect_identical(pw_run(f, function(x) slice(x, rows), "rule")$data, `rownames<-`(d[rows, ], NULL), info = paste(what, threads))
+      }
+    }
   }
+})
+
+test_that("pages of a cold file are asked of the disk ahead, those of a warm one aren't", {
+  skip_if_no_gpu()
+  f <- file.path(ph_disk_dir(), "cold.parquet")
+  n <- 200000L
+  d <- data.frame(id = seq_len(n), s = sprintf("text %d", seq_len(n)))
+  write_parquet_gpu(tbl_gpu(d), f, row_group_size = 60000)
+  rows <- c(1, 100000, 200000)
+  ahead <- function(cold = TRUE) {
+    if (cold && !ph_evict(f)) skip("the file couldn't be dropped from the page cache")
+    parquet_footer_counts(reset = TRUE)
+    got <- pw_run(f, function(x) slice(x, rows), "pages")
+    expect_identical(got$route, "pages")
+    expect_identical(got$data, `rownames<-`(d[rows, ], NULL))
+    parquet_footer_counts()[["read_ahead"]]
+  }
+  # (also where one thread decodes: this one only asks)
+  for (threads in c(4, 1)) {
+    withr::local_options(cuplyr.parquet_host_threads = threads)
+    expect_gt(ahead(), 0)
+    expect_identical(ahead(cold = FALSE), 0)
+  }
+  # (an error on the way out ends that thread too)
+  withr::defer(gpu_oom_inject(0L))
+  gpu_oom_inject(1L)
+  expect_gt(ahead(), 0)
+  expect_identical(gpu_oom_inject_remaining(), 0L)
+  withr::defer(gpu_parquet_host_simulate("none"))
+  gpu_parquet_host_simulate("threads")
+  expect_identical(ahead(), 0)
 })
 
 test_that("many positions, in order or not, give their rows", {

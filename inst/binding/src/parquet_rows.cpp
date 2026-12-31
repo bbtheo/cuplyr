@@ -33,6 +33,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -503,19 +504,30 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
         // (a long chunk that comes last keeps the others waiting)
         return std::max(longest, all / speed() + 0.5 * longest * (1 - 1 / workers()));
     };
-    const auto read_ahead = [&](bool everything) {
-        struct Span { size_t file, at, end; };
+    // What the disk is asked for ahead: the chunks that are read in one go, or all of them. In the files' order, those
+    // that touch as one.
+    struct Span { const File* file; size_t at, end; };
+    const auto spans_of = [&](bool everything) {
         std::vector<Span> spans;
         for (const Task& t : tasks) {
-            if (everything || t.whole) spans.push_back({t.group->file, size_t(t.chunk->at), size_t(t.chunk->at + t.chunk->len)});
+            if (everything || t.whole) spans.push_back({&files[t.group->file], size_t(t.chunk->at), size_t(t.chunk->at + t.chunk->len)});
         }
         std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return std::tie(a.file, a.at) < std::tie(b.file, b.at); });
-        for (size_t i = 0, k; i < spans.size(); i = k) {
-            size_t end = spans[i].end;
-            for (k = i + 1; k < spans.size() && spans[k].file == spans[i].file && spans[k].at <= end; ++k) end = std::max(end, spans[k].end);
-            reader.prefetch(files[spans[i].file], spans[i].at, end - spans[i].at);
+        size_t n = 0;
+        for (const Span& s : spans) {
+            if (n > 0 && spans[n - 1].file == s.file && s.at <= spans[n - 1].end) spans[n - 1].end = std::max(spans[n - 1].end, s.end);
+            else spans[n++] = s;
         }
+        spans.resize(n);
+        return spans;
     };
+    const auto ask = [](Reader& r, const std::vector<Span>& spans) {
+        for (const Span& s : spans) r.prefetch(*s.file, s.at, s.end - s.at);
+    };
+    struct Ahead {  // (joined before the files go, however this ends)
+        std::thread thread;
+        ~Ahead() { if (thread.joinable()) thread.join(); }
+    } ahead;
     const auto spare = [&] {  // what the row groups would leave for the work
         return groups_ms(tasks, n_cols, n_files, footer_chunks, levels, cold) - kPagesMs - kSendMB * out_mb - kLevelMs * levels;
     };
@@ -546,9 +558,26 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     }
     if (cold) {
         work = pages_ms(), room = spare();
-        const bool no = !req.always && work > room;
-        read_ahead(no);
-        if (no) throw NotHere{};
+        if (!req.always && work > room) {
+            ask(reader, spans_of(true));
+            throw NotHere{};
+        }
+        // Asking takes 0.2 ms per MB, so a thread of its own does it while the others decode, as HostPages::read_ahead() has it
+        // (also where only one may decode).
+        auto spans = spans_of(false);
+        if (!spans.empty() && simulated != HostSimulate::Threads) {
+            try {
+                ahead.thread = std::thread([ask, spans = std::move(spans)] {
+                    try {
+                        Reader mine;
+                        ask(mine, spans);
+                        parquet_counts().read_ahead.fetch_add(spans.size(), std::memory_order_relaxed);
+                    } catch (...) {
+                    }
+                });
+            } catch (const std::exception&) {  // (no thread: the chunks are read when they are needed)
+            }
+        }
     }
     const double most = req.always ? std::numeric_limits<double>::infinity() : room * speed();
 
@@ -593,15 +622,20 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     // takes as long as decompressing it.
     const int n_threads = int(workers());
     for (int i = 0; i < 2 * n_threads; ++i) slots()[size_t(i)].ready();
-    std::vector<Task*> order;  // the longest first, so that none is waited for at the end
+    std::vector<Task*> order;  // the longest first, so that none is waited for at the end; from a disk as it gets there
     for (Task& t : tasks) order.push_back(&t);
-    if (n_threads > 1) std::stable_sort(order.begin(), order.end(), [](const Task* a, const Task* b) { return a->ms > b->ms; });
+    if (cold) {
+        std::sort(order.begin(), order.end(), [](const Task* a, const Task* b) {
+            return std::tie(a->group->file, a->chunk->at) < std::tie(b->group->file, b->chunk->at); });
+    } else if (n_threads > 1) {
+        std::stable_sort(order.begin(), order.end(), [](const Task* a, const Task* b) { return a->ms > b->ms; });
+    }
     std::atomic<double> spent{0};
     run(n_threads, tasks.size(), [&](int id, std::atomic<size_t>& next) {
         const auto hand = std::make_unique<Source::Hand>();
         hand->in.lent = slots()[size_t(2 * id)].p, hand->raw.lent = slots()[size_t(2 * id + 1)].p;
         hand->in.lent_size = hand->raw.lent_size = kSlotBytes;
-        // (the very longest stays here: a new thread starts later, and maybe on a slow core)
+        // (the first stays here, warm the very longest: a new thread starts later, and maybe on a slow core)
         if (id == 0) read_task(*order[0], files, *hand, spent, most);
         for (size_t i; (i = next.fetch_add(1) + 1) < order.size();) read_task(*order[i], files, *hand, spent, most);
     });

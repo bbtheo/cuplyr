@@ -1034,6 +1034,10 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     They count where the number of pages is known, from the footer or from the header read above.
     Whether a file is cold is asked last (`cold()` makes the kernel fetch bytes, and the host plan would take the
     chunks for being there); if it goes to the row groups after that, the disk is asked for all of them.
+    If it stays with the pages, one more thread, which decodes nothing, asks for the chunks that are read in one go while
+    the others decode (also with `cuplyr.parquet_host_threads` at 1, as in the host plan; only 0 rules it out), and
+    these go by the file's order, not the longest chunk first. A warm file has neither. Asking takes 0.2 ms per MB:
+    before the decoding, that made slices of a cold file slower than reading all of it.
   - `parquet_last_read()$route` is "file", "groups" or "pages", `$rows_read` the rows that came to the GPU.
   - `parquet_row_pages.hpp` reads untrusted bytes: the same holds as for `parquet_pages.hpp`.
 - **Factors come as dictionaries** when they are the only text of a read of cuplyr's own files (libcudf 26.10,
