@@ -707,6 +707,27 @@ test_that("perf: parquet_read_text", {
   }, calibration = "kernel")
 })
 
+# An eager read of four factors and no other text: they come as the file's dictionaries, whose
+# strings are looked up among the levels (#411).
+test_that("perf: parquet_read_factor", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  set.seed(20261231)
+  df <- as.data.frame(lapply(c(a = 5L, b = 50L, c = 500L, d = 5000L), function(k) {
+    factor(sample.int(k, 1e6, replace = TRUE), levels = seq_len(k), labels = sprintf("level%04d", seq_len(k)))
+  }))
+  write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path)
+  expect_identical(dim(read_parquet_gpu(path, lazy = FALSE)), c(1000000L, 4L))
+  if (package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10") {  # (26.02 makes the strings)
+    expect_gt(parquet_last_read()$dictionaries, 0L)
+  }
+
+  expect_no_perf_regression("parquet_read_factor", function() {
+    read_parquet_gpu(path, lazy = FALSE)
+  }, calibration = "kernel")
+})
+
 # The whole read: the header and the type guess (one parse of the file as text), the
 # typed read, the conversions to the types readr gives, and collect().
 test_that("perf: csv_read", {
