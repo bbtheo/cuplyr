@@ -409,6 +409,14 @@ parquet_diff <- function(want, got) {
 #' does. If you need the factor, convert it afterwards, e.g.
 #' `mutate(f = factor(f, levels = ...))` on the collected data.
 #'
+#' With libcudf 26.10, factors in files that `write_parquet_gpu()` wrote are
+#' read without making a string for every row, which takes less GPU memory and
+#' mostly less time. This needs 1,000,000 rows or more over all files and no
+#' character column among those that are read: choose the columns with
+#' `columns =` or `select()`. Reads that a `filter()` narrows in the reader,
+#' and factors that are all `NA` in some row group or have so many or such long
+#' levels that the file does not store them once, are read by way of strings.
+#'
 #' ## Time zones
 #' A `POSIXct` column written by `write_parquet_gpu()` or by arrow keeps its
 #' time zone. A timestamp with no zone information in the file (no

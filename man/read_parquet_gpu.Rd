@@ -84,6 +84,14 @@ column reads back as strings, with the missing value as \code{NA}.
 column}: arrow does not write the levels into the footer the way cuplyr
 does. If you need the factor, convert it afterwards, e.g.
 \code{mutate(f = factor(f, levels = ...))} on the collected data.
+
+With libcudf 26.10, factors in files that \code{write_parquet_gpu()} wrote are
+read without making a string for every row, which takes less GPU memory and
+mostly less time. This needs 1,000,000 rows or more over all files and no
+character column among those that are read: choose the columns with
+\verb{columns =} or \code{select()}. Reads that a \code{filter()} narrows in the reader,
+and factors that are all \code{NA} in some row group or have so many or such long
+levels that the file does not store them once, are read by way of strings.
 }
 
 \subsection{Time zones}{

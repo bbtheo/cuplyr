@@ -1010,8 +1010,11 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     many values as its row group has rows. Otherwise the whole read stays on strings. A chunk of nothing but
     nulls has no dictionary, so one row group in which a factor is all `NA` is enough.
   - *Why 1,000,000 rows*: with fewer, one to three factors of few levels gain about 0.3 ms, but 30 or more
-    factors, or ten over 50 files, are slower up to about 350,000 rows (100 at 100,000 rows by 21 %). At 1,000,000
-    rows dictionaries take the same time or less for up to 100 factors, 50,000 levels, 200 files and 200 row groups.
+    factors, or ten over 50 files, are slower (100 at 100,000 rows by 21 %, ten over 50 files at 400,000 by 8 %).
+    At 1,000,000 rows dictionaries took the same time or less in every table that was timed (up to 100 factors, 200
+    files and 1,000 row groups) but one: libcudf stacks the dictionaries of all row groups and drops the
+    duplicates, so long labels in small row groups cost more than a string per row. Three factors of 10,000 labels
+    of 70 characters in row groups of 5,000 rows take 25.8 ms instead of 23.1, with 334 MB instead of 466.
   - *Whose files*: only those whose `created_by` begins with "cudf version". libcudf doesn't compare the number of
     values of a version 2 data page with its number of rows, and with several row groups follows the index
     of a row that no value was written for: one damaged byte loses the GPU, where the strings mostly give an error.
