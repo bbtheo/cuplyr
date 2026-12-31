@@ -14,7 +14,8 @@
 f93_user_opts <- c(
   "cuplyr.exec_mode", "cuplyr.fallback", "cuplyr.plan_break",
   "cuplyr.memory_resource", "cuplyr.memory_pool", "cuplyr.pool_initial",
-  "cuplyr.release_threshold", "cuplyr.parquet_pushdown", "cuplyr.roll_median",
+  "cuplyr.release_threshold", "cuplyr.parquet_pushdown",
+  "cuplyr.parquet_host_threads", "cuplyr.roll_median",
   "cuplyr.install_lock_timeout"
 )
 f93_internal_opts <- c("cuplyr.roll_path", "cuplyr.topk_path",
@@ -29,6 +30,7 @@ f93_env_vars <- c(
   cuplyr.pool_initial = "CUPLYR_POOL_INITIAL",
   cuplyr.release_threshold = "CUPLYR_RELEASE_THRESHOLD",
   cuplyr.parquet_pushdown = NA,
+  cuplyr.parquet_host_threads = NA,
   cuplyr.roll_median = "CUPLYR_ROLL_MEDIAN",
   cuplyr.install_lock_timeout = NA,
   cuplyr.roll_path = "CUPLYR_ROLL_PATH",

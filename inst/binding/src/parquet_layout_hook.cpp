@@ -1,4 +1,4 @@
-// A test hook: the parsed footer of a parquet file, so a test can compare the
+// Test hooks. First the parsed footer of a parquet file, so a test can compare the
 // layout of two files (row groups, chunk statistics, schema, key-values) without
 // arrow. libcudf parses the footer (hybrid_scan_reader's metadata); this file
 // flattens the result, and R/io.R's parquet_footer_layout() builds the data frames.
@@ -14,6 +14,12 @@
 
 #include <Rcpp.h>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -110,4 +116,27 @@ List parquet_footer_layout_cpp(std::string path) {
         _["c_rg"] = wrap(c_rg), _["c_column"] = utf8_strsxp(c_col), _["c_codec"] = wrap(c_codec),
         _["c_num_values"] = wrap(c_nvals), _["c_null_count"] = wrap(c_nulls), _["c_min"] = chr(c_min),
         _["c_max"] = chr(c_max), _["c_min_value"] = chr(c_minv), _["c_max_value"] = chr(c_maxv));
+}
+
+// A test hook: the share of a file's pages that are in the page cache, from 0 to 1, or NA when it can't be told.
+// [[Rcpp::export]]
+double file_cached_share(std::string path) {
+    double share = NA_REAL;
+    struct stat st;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return share;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        const size_t size = static_cast<size_t>(st.st_size), page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        void* const at = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+        if (at != MAP_FAILED) {
+            std::vector<unsigned char> in((size + page - 1) / page);
+            if (mincore(at, size, in.data()) == 0) {
+                share = static_cast<double>(std::count_if(in.begin(), in.end(), [](unsigned char c) { return c & 1; })) /
+                        static_cast<double>(in.size());
+            }
+            munmap(at, size);
+        }
+    }
+    ::close(fd);
+    return share;
 }

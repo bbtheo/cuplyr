@@ -3,6 +3,7 @@
 #include "cuda_utils.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
+#include "r_unwind.hpp"
 #include "sorted_path.hpp"
 #include "transfer_staging.hpp"
 #include "type_names.hpp"
@@ -24,7 +25,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <csetjmp>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -386,8 +386,8 @@ void stream_strings(SEXP x, bool translated, PtrCache& cache, staging::UploadSin
 // threshold, INT32 below it (the rule in cudf/strings/detail/strings_children.cuh).
 // `col_name` is only for the backstop error raised when the data needs INT64 but
 // large strings are disabled.
-std::unique_ptr<column> character_to_gpu(CharacterVector x, const char* col_name) {
-    const size_type n = x.size();
+std::unique_ptr<column> character_to_gpu(SEXP x, const char* col_name) {
+    const size_type n = static_cast<size_type>(Rf_xlength(x));
 
     HostMask mask(n);
     PtrCache cache(n);
@@ -531,7 +531,7 @@ static void download_copy(const T* dev, size_type n, T* out) {
 //     its own protect stack when it jumps.
 //  2. An R call that can jump while a C++ object with a destructor is alive (a host
 //     buffer, a staging lease, a std::function, a device dictionary) runs in a
-//     region of the export's UnwindToken: the jump comes back as an
+//     region of the export's UnwindToken (r_unwind.hpp): the jump comes back as an
 //     Rcpp::LongjumpException from a C++ frame, everything unwinds, and END_RCPP
 //     resumes R's error unchanged (same class, same message). The token is made
 //     first in the export, before any C++ object exists. One region makes one
@@ -552,60 +552,6 @@ static void download_copy(const T* dev, size_type n, T* out) {
 // routes (the lossy and unholdable conditions are raised in R,
 // raise_collect_issues()), so options(warn = 2) is no source of jumps here.
 // ---------------------------------------------------------------------------
-
-// R_UnwindProtect() with a continuation token made in advance.
-//
-// An R error inside a region does not longjmp past this frame: R_UnwindProtect stops
-// it, and run_protected() throws it on as Rcpp::LongjumpException, so the C++ frames
-// above unwind (their destructors run) and Rcpp's END_RCPP resumes R's error.
-// Rcpp::unwindProtect() does the same but makes its token, itself an R allocation, on
-// entry, while the caller already holds C++ objects; this token is made first in the
-// export. It stays preserved until R's error has resumed (END_RCPP releases it) or,
-// without a jump, until the destructor. It serves any number of regions in turn: a
-// region's value is kept in the token (R_UnwindProtect stores it there), so it stays
-// protected only until the next region ends. The caller stores it in a protected
-// result (or a Shield) before it runs another R call.
-//
-// The function under run_protected() must not throw and must hold nothing with a
-// destructor: a C++ exception must not cross R_UnwindProtect's C frames, and an R
-// error skips that function's own frame.
-class UnwindToken {
-public:
-    UnwindToken() {
-        token_ = PROTECT(R_MakeUnwindCont());
-        R_PreserveObject(token_);
-        UNPROTECT(1);
-    }
-    ~UnwindToken() {
-        if (!jumped_) R_ReleaseObject(token_);
-    }
-    UnwindToken(const UnwindToken&) = delete;
-    UnwindToken& operator=(const UnwindToken&) = delete;
-
-    // f() under R_UnwindProtect (a region). Its value is kept in the token until the
-    // next region ends.
-    template <typename F>
-    SEXP run_protected(F& f) {
-        Jump jump;
-        if (setjmp(jump.buf)) {
-            jumped_ = true;
-            throw Rcpp::LongjumpException(token_);
-        }
-        return R_UnwindProtect(&call<F>, &f, &jump_back, &jump, token_);
-    }
-
-private:
-    struct Jump { std::jmp_buf buf; };
-    template <typename F>
-    static SEXP call(void* f) { return (*static_cast<F*>(f))(); }
-    // R calls this once the region is left; after an R error, back to run_protected()
-    static void jump_back(void* data, Rboolean jump) {
-        if (jump) std::longjmp(static_cast<Jump*>(data)->buf, 1);
-    }
-
-    SEXP token_;
-    bool jumped_ = false;
-};
 
 // Huge pages for a large result vector. R takes a large vector's memory fresh from the
 // system (mmap), and the first write to each 4 KiB page of it is a page fault: for the

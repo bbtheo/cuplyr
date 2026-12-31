@@ -548,6 +548,26 @@
   and text sizes in a page index that don't add up to the footer's total are
   ignored; before, they broke the GPU or gave a wrong string (#411, #301).
 
+* `read_parquet_gpu()` reads files with large pages faster, as DuckDB and arrow
+  write them: up to four CPU threads decompress the snappy, gzip and zstd column
+  chunks that a GPU is slow at. On an RTX 5070 a DuckDB file of seven columns
+  and 1e6 rows reads in about 11 ms instead of 16, and the same file with gzip
+  in 28 instead of 79. Most files whose pages suit the GPU take the time they
+  took; files of about 1,000 rows take up to 0.1 ms longer. Only the row groups
+  that a `filter()` needs count: 1 of the 33 of a DuckDB file of 4e6 rows takes
+  10 ms instead of 42. The new option `cuplyr.parquet_host_threads` sets the
+  number of threads (0 to 16; 0 leaves the work to the GPU). The text sizes per
+  page that a page index can hold are no longer used with libcudf 26.10: sizes
+  moved from one page to another gave wrong strings (#411).
+
+* `read_parquet_gpu()` reads long or mostly different text up to 6 times faster from
+  files with one large page of it, or with the large dictionary that arrow starts
+  and gives up. A GPU goes through the strings of a page one after the other, so
+  the same CPU threads rewrite such a column into smaller pages without a
+  dictionary on its way to the GPU. On an RTX 5070 1e6 different names of a DuckDB
+  file read in about 7 ms instead of 25, and from a file laid out as arrow's in 7
+  instead of 17 (#411).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
@@ -565,6 +585,15 @@
   id, occur once (#409).
 
 ## Minor improvements and bug fixes
+
+* `read_parquet_gpu()` gives the right values for a file whose gzip pages hold
+  several gzip members, or whose zstd pages hold several frames. libcudf
+  decompresses only the first of them, so the rest of such a page was arbitrary,
+  without an error. These column chunks are now decompressed on the CPU. A page
+  whose members don't give the size in its header, or have a wrong checksum, is
+  a `cuplyr_error_parquet_invalid` that names the file. Looking for such pages
+  costs a little: one column of 200 small zstd files reads in 9 ms instead of 8
+  (#424).
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
   the result (a string with an embedded NUL byte, R out of memory) or that you

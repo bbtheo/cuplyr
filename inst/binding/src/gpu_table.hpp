@@ -88,6 +88,23 @@ inline Rcpp::XPtr<GpuTablePtr> make_gpu_table_xptr(std::vector<SharedColumn> col
     return Rcpp::XPtr<GpuTablePtr>(sptr, true, gpu_table_xptr_tag());  // true = register destructor
 }
 
+// The same in two steps, for code that must not make an R object while it holds device
+// memory (r_unwind.hpp): an external pointer without a table, made before any of it (the
+// caller protects it), and the table it gets, without an R allocation.
+inline SEXP new_gpu_table_xptr() {
+    SEXP x = PROTECT(R_MakeExternalPtr(nullptr, gpu_table_xptr_tag(), R_NilValue));
+    R_RegisterCFinalizerEx(
+        x, Rcpp::finalizer_wrapper<GpuTablePtr, Rcpp::standard_delete_finalizer<GpuTablePtr>>, FALSE);
+    UNPROTECT(1);
+    return x;
+}
+inline void set_gpu_table(SEXP xptr, std::vector<SharedColumn> columns) {
+    auto table = std::make_shared<GpuTable>();
+    table->columns = std::move(columns);
+    gpu_scope_record(table);
+    R_SetExternalPtrAddr(xptr, new GpuTablePtr(std::move(table)));
+}
+
 // Create an XPtr from a freshly built table: its columns become shared.
 inline Rcpp::XPtr<GpuTablePtr> make_gpu_table_xptr(std::unique_ptr<cudf::table> tbl) {
     std::vector<std::unique_ptr<cudf::column>> released = tbl->release();

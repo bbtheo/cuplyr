@@ -222,6 +222,27 @@ or "all missing" with no bounds for a row group that holds values) can't be
 detected from the footer.
 }
 
+\subsection{Decompression}{
+
+A GPU decompresses many small pages fast and a large one slowly, and files
+written by DuckDB or arrow often have large ones. So up to four CPU threads
+decompress the snappy, gzip and zstd column chunks for which that is
+estimated to be faster, and the GPU the others. A GPU is also slow at a page of
+very many strings and at a large dictionary, so the threads rewrite the column
+chunks of text that have one, uncompressed ones too, into small pages that it
+reads fast. The row groups that a \code{filter()} leaves out by their statistics
+don't count in that estimate. The values are the same.
+\code{options(cuplyr.parquet_host_threads = )} sets the number of threads, and 0
+leaves the work to the GPU. The threads keep 2.5 MB of memory each between
+reads, and 10 MB more when gzip or zstd files are read.
+
+libcudf decompresses only the first member of a gzip page made of several, and
+only the first frame of such a zstd page. Column chunks with such pages are
+always decompressed on the CPU, whatever the option says. If one of these
+pages doesn't give the size its header names, or a gzip member has the wrong
+checksum, the read fails with \code{cuplyr_error_parquet_invalid}.
+}
+
 \subsection{Previews}{
 
 \code{print()} and \code{glimpse()} of a table that is a bare scan (or only \code{select()}s
