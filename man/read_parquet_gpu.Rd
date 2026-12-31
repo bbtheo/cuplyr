@@ -81,9 +81,17 @@ cannot tell that level from a missing value, so \code{write_parquet_gpu()} warns
 (class \code{cuplyr_warning_parquet_factor_na_level}, naming the column) and the
 column reads back as strings, with the missing value as \code{NA}.
 \strong{A factor written by \code{arrow::write_parquet()} reads as a string
-column}: arrow keeps the levels in the parquet dictionary pages, which
-libcudf does not expose. If you need the factor, convert it afterwards, e.g.
+column}: arrow does not write the levels into the footer the way cuplyr
+does. If you need the factor, convert it afterwards, e.g.
 \code{mutate(f = factor(f, levels = ...))} on the collected data.
+
+With libcudf 26.10, factors in files that \code{write_parquet_gpu()} wrote are
+read without making a string for every row, which takes less GPU memory and
+mostly less time. This needs 1,000,000 rows or more over all files and no
+character column among those that are read: choose the columns with
+\verb{columns =} or \code{select()}. Reads that a \code{filter()} narrows in the reader,
+and factors that are all \code{NA} in some row group or have so many or such long
+levels that the file does not store them once, are read by way of strings.
 }
 
 \subsection{Time zones}{

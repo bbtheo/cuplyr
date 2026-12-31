@@ -24,6 +24,7 @@
 #include <cudf/column/column_factories.hpp>
 #include <cudf/concatenate.hpp>
 #include <cudf/copying.hpp>
+#include <cudf/dictionary/dictionary_column_view.hpp>
 #include <cudf/io/datasource.hpp>
 #include <cudf/io/parquet.hpp>
 #include <cudf/io/parquet_metadata.hpp>
@@ -140,6 +141,35 @@ std::unique_ptr<cudf::column> strings_to_codes(const cudf::column_view& col, SEX
     return codes;
 }
 
+// The same for a dictionary column of strings: the keys are looked up among the levels, and each
+// row takes the code of its key. A key that is no level counts only when a row has it.
+std::unique_ptr<cudf::column> dictionary_to_codes(const cudf::column_view& col, SEXP levels, bool& bad) {
+    const cudf::size_type n = col.size();
+    const cudf::data_type i32{cudf::type_id::INT32};
+    if (n == 0) return cudf::make_empty_column(i32);
+    const cudf::dictionary_column_view dict(col);
+    // (with the offset and the nulls of `col`)
+    const cudf::column_view rows = dict.get_indices_annotated();
+    if (rows.type().id() != cudf::type_id::INT32) Rcpp::stop("a dictionary from libcudf has no INT32 indices");
+    if (dict.keys_size() == 0 || col.null_count() == n) {
+        if (col.null_count() < n) bad = true;
+        return cudf::make_numeric_column(i32, n, cudf::mask_state::ALL_NULL);
+    }
+    bool unused = false;
+    const auto by_key = strings_to_codes(dict.keys(), levels, unused);
+    // gather() takes no map with nulls, and the index under a null can be anything. As UINT32 a
+    // negative index is past the keys too (as INT32 it would count from their end), and gives null.
+    const cudf::column_view map(cudf::data_type{cudf::type_id::UINT32}, n, rows.head(), nullptr, 0, rows.offset());
+    auto codes = std::move(cudf::gather(cudf::table_view({by_key->view()}), map,
+                                        cudf::out_of_bounds_policy::NULLIFY)->release()[0]);
+    if (col.null_count() > 0) {
+        auto [mask, nulls] = cudf::bitmask_and(cudf::table_view({rows, codes->view()}));
+        codes->set_null_mask(std::move(mask), nulls);
+    }
+    if (codes->null_count() > col.null_count()) bad = true;
+    return codes;
+}
+
 // R's NA_integer_ and bit64's NA are INT_MIN / INT64_MIN, so R can't hold that
 // value and the upload turns it into null (elsewhere it means overflow). A file
 // can hold it (arrow writes it as a plain value), so it becomes null here, after
@@ -181,7 +211,7 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
                                         SEXP levels, int idx1, bool no_int_min, Flags& fl) {
     const cudf::type_id from = col->type().id();
     const char* from_name = type_name(from);
-    if (target == from_name) {
+    if (target == from_name && from != cudf::type_id::DICTIONARY32) {
         if (no_int_min) return col;
         if (from == cudf::type_id::INT32) return null_int_min<int32_t>(std::move(col));
         if (from == cudf::type_id::INT64) return null_int_min<int64_t>(std::move(col));
@@ -232,9 +262,10 @@ std::unique_ptr<cudf::column> normalise(std::unique_ptr<cudf::column> col, const
             return out;
         }
     } else if (target == "DICTIONARY32") {
-        if (from == cudf::type_id::STRING && TYPEOF(levels) == STRSXP) {
+        const bool dict = from == cudf::type_id::DICTIONARY32;
+        if ((dict || from == cudf::type_id::STRING) && TYPEOF(levels) == STRSXP) {
             bool bad = false;
-            auto out = strings_to_codes(col->view(), levels, bad);
+            auto out = dict ? dictionary_to_codes(col->view(), levels, bad) : strings_to_codes(col->view(), levels, bad);
             if (bad) fl.bad_factor.push_back(idx1);
             return out;
         }
@@ -376,6 +407,50 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
         }
     }
     return ok;
+}
+
+// Does the footer entry of a chunk of `rows` rows say that it has a value for each, and that all its data
+// pages are of version 1 and coded with a dictionary, by the name libcudf gives that in such pages? Not
+// version 2 pages: their header has a number of rows beside the number of values, libcudf doesn't compare the
+// two, and rows without a value get an index nobody wrote, which it follows unchecked.
+bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t rows) {
+    using cudf::io::parquet::Encoding;
+    using cudf::io::parquet::PageType;
+    if (!m.encoding_stats || m.num_values != rows) return false;
+    bool any = false;
+    for (const auto& e : *m.encoding_stats) {
+        if (e.page_type == PageType::DICTIONARY_PAGE) continue;
+        if (e.page_type != PageType::DATA_PAGE || e.encoding != Encoding::PLAIN_DICTIONARY) return false;
+        any = true;
+    }
+    return any;
+}
+
+// Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
+// together (with fewer, the strings are faster for many factors or many files), and every chunk with rows of
+// these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of nothing but
+// nulls has no dictionary either) into strings and then makes a dictionary of those, which takes more time and
+// memory than the strings alone. A chunk that the host rewrites has no `encoding_stats` left, and counts as such.
+// Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
+bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
+    std::unordered_map<std::string, int> want;
+    for (size_t j = 0; j < factors.size(); ++j) want.emplace(factors[j], static_cast<int>(j));
+    bool any = false;
+    double rows = 0;
+    for (const auto& f : md) {
+        if (!f.created_by.starts_with("cudf version")) return false;
+        const std::vector<int> col = column_of_element(f, want);
+        for (const auto& rg : f.row_groups) {
+            if (rg.num_rows == 0) continue;
+            rows += static_cast<double>(rg.num_rows);
+            for (const auto& c : rg.columns) {
+                if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() || col[c.schema_idx] < 0) continue;
+                if (!dictionary_coded(c.meta_data, rg.num_rows)) return false;
+                any = true;
+            }
+        }
+    }
+    return any && rows >= min_rows;
 }
 
 // The min() of null_int_min() for many short columns at once: they are laid end to end and
@@ -952,9 +1027,12 @@ struct FilesRead {
 // or anything fails that the host had a part in, the files are read again, from new footers, with
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
-// that the host can't decompress.
+// that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
+// they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
+// has no dictionary there, and is faster without.
 FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::HostRequest host,
-                     const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad) {
+                     const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad,
+                     const std::vector<std::string>& factors, double dictionary_rows) {
     using cuplyr::HostPagesError;
     using cuplyr::HostUse;
     for (;;) {
@@ -980,7 +1058,9 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 if (host.use == HostUse::Alone) throw;
                 throw HostPagesError{"", "", false};
             }
-            out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), options);
+            auto how = options;
+            if (!factors.empty() && want_dictionaries(footers, factors, dictionary_rows)) cuplyr::parquet_output_dictionaries(how);
+            out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), how);
             out.host = cuplyr::parquet_host_done(plan);
             return out;
         } catch (const cuplyr::HostPagesNeeded& e) {
@@ -1008,17 +1088,19 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // is the R-facing GPU type of each output column, `levels` the level vector of a factor column (NULL elsewhere),
 // `filters` the atoms of the pushed predicate (see filter_atoms()). Up to `host_threads` host
 // threads may decompress column chunks; `host_pages` says which: "rule", the ones estimated to be
-// faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Flags for R
+// faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Factors come as
+// dictionaries only from `dictionary_rows` rows on. Flags for R
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
-// run), host_chunks, host_text, lossy, u64_over, dec_over, bad_factor.
+// run), host_chunks, host_text, dictionaries (factor columns that came as such), lossy, u64_over, dec_over, bad_factor.
 //
 // An R error leaves nothing on the GPU: the arguments become C++ values before there is any
 // device memory, no R object is made while columns are held, and the attributes are made in a
 // region of the UnwindToken (r_unwind.hpp, and the rules above the download code in transfer_io.cpp).
 // [[Rcpp::export(rng = false)]]
 SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters,
-                      SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages) {
+                      SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages,
+                      SEXP dictionary_rows) {
     using namespace cuplyr;
     UnwindToken token;  // first: before any C++ object exists
     Rcpp::Shield<SEXP> out(new_gpu_table_xptr());
@@ -1035,7 +1117,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     const std::string mode = r_scalar_utf8(host_pages);
     host.use = mode == "all" ? HostUse::All : mode == "rewrite" ? HostUse::Rewrite : HostUse::Rule;
     if (host.threads <= 0) host.use = HostUse::Needed;
-    const double limit = Rf_asReal(num_rows);
+    const double limit = Rf_asReal(num_rows), min_rows = Rf_asReal(dictionary_rows);
     // (the first rows of a file are no more than libcudf decompresses fast)
     if (limit >= 0 && host.use == HostUse::Rule) host.use = HostUse::Needed;
     if (limit >= 0) host.rows = static_cast<int64_t>(limit);
@@ -1057,7 +1139,21 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     const auto options = builder.build();
     kvikio_defaults();
 
-    FilesRead got = read_files(options, std::move(host), names, untrusted);
+    // libcudf's option holds for all text of a read, and with a filter or a row limit it makes the strings
+    // first: factors come as dictionaries only when there is nothing else
+    std::vector<std::string> factors;
+    if (!filter.root && limit < 0 && types.size() == to.size() && names.size() == to.size()) {
+        for (size_t j = 0; j < to.size(); ++j) {
+            if (types[j] != "STRING") continue;
+            if (to[j] != "DICTIONARY32") {
+                factors.clear();
+                break;
+            }
+            factors.push_back(names[j]);
+        }
+    }
+
+    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, min_rows);
 
     const auto& info = got.table.metadata.schema_info;
     auto cols = got.table.tbl->release();
@@ -1066,6 +1162,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         Rcpp::stop("parquet read returned %d columns, expected %d", static_cast<int>(cols.size()),
                    static_cast<int>(names.size()));
     }
+    int dictionaries = 0;
     for (size_t j = 0; j < cols.size(); ++j) {
         if (info[j].name != names[j]) {
             Rcpp::stop("parquet read returned column '%s' where '%s' was expected", info[j].name.c_str(),
@@ -1073,7 +1170,9 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         }
         // (the types of a scan come from cuplyr's own reading of the footer)
         const char* got_type = type_name(cols[j]->type().id());
-        if (types[j] != got_type) {
+        if (cols[j]->type().id() == cudf::type_id::DICTIONARY32 && !factors.empty() && types[j] == "STRING") {
+            ++dictionaries;
+        } else if (types[j] != got_type) {
             Rcpp::stop("parquet read returned column '%s' as %s where %s was expected", names[j].c_str(), got_type,
                        types[j].c_str());
         }
@@ -1097,7 +1196,8 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         {"row_groups_after_stats", or_na(md.num_row_groups_after_stats_filter)},
         {"row_groups_after_bloom", or_na(md.num_row_groups_after_bloom_filter)},
         {"host_chunks", got.host.chunks},
-        {"host_text", got.host.text}};
+        {"host_text", got.host.text},
+        {"dictionaries", dictionaries}};
     const std::pair<const char*, const std::vector<int>*> flags[] = {
         {"lossy", &fl.lossy}, {"u64_over", &fl.u64_over}, {"dec_over", &fl.dec_over}, {"bad_factor", &fl.bad_factor}};
     SEXP xptr = out;

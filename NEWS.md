@@ -568,6 +568,11 @@
   file read in about 7 ms instead of 25, and from a file laid out as arrow's in 7
   instead of 17 (#411).
 
+* `read_parquet_gpu()` reads the factors of large files written by
+  `write_parquet_gpu()` with less GPU memory and mostly in less time: on an RTX
+  5070 ten factors of 1e6 rows need 59 MB while they are read instead of 156,
+  and take 5.3 ms instead of 7.3. The help page says which reads gain (#411).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each

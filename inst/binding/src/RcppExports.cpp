@@ -306,8 +306,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_parquet_read
-SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters, SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages);
-RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP stats_badSEXP, SEXP host_threadsSEXP, SEXP host_pagesSEXP) {
+SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters, SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages, SEXP dictionary_rows);
+RcppExport SEXP _cuplyr_gpu_parquet_read(SEXP pathsSEXP, SEXP columnsSEXP, SEXP num_rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP filtersSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP stats_badSEXP, SEXP host_threadsSEXP, SEXP host_pagesSEXP, SEXP dictionary_rowsSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::traits::input_parameter< SEXP >::type paths(pathsSEXP);
@@ -321,7 +321,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< SEXP >::type stats_bad(stats_badSEXP);
     Rcpp::traits::input_parameter< SEXP >::type host_threads(host_threadsSEXP);
     Rcpp::traits::input_parameter< SEXP >::type host_pages(host_pagesSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages));
+    Rcpp::traits::input_parameter< SEXP >::type dictionary_rows(dictionary_rowsSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1464,7 +1465,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_parquet_counts", (DL_FUNC) &_cuplyr_gpu_parquet_counts, 1},
     {"_cuplyr_gpu_parquet_host_pinned", (DL_FUNC) &_cuplyr_gpu_parquet_host_pinned, 1},
     {"_cuplyr_gpu_parquet_host_simulate", (DL_FUNC) &_cuplyr_gpu_parquet_host_simulate, 1},
-    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 11},
+    {"_cuplyr_gpu_parquet_read", (DL_FUNC) &_cuplyr_gpu_parquet_read, 12},
     {"_cuplyr_gpu_parquet_write", (DL_FUNC) &_cuplyr_gpu_parquet_write, 8},
     {"_cuplyr_parquet_encode_netstrings", (DL_FUNC) &_cuplyr_parquet_encode_netstrings, 1},
     {"_cuplyr_parquet_decode_netstrings", (DL_FUNC) &_cuplyr_parquet_decode_netstrings, 1},

@@ -13,6 +13,7 @@ parquet_state <- new.env(parent = emptyenv())
 parquet_state$slice_bytes <- 256 * 2^20
 parquet_state$walk <- TRUE
 parquet_state$host_pages <- "rule"
+parquet_state$dictionary_rows <- 1e6
 
 # -----------------------------------------------------------------------------
 # Errors
@@ -192,6 +193,21 @@ parquet_host_pages <- function(mode) {
     return(old)
   }
   parquet_state$host_pages <- match.arg(mode, c("rule", "all", "rewrite"))
+  invisible(old)
+}
+
+# Test hook: from how many rows on, over all files of a read, factors can come as the
+# file's dictionaries: with fewer rows a read of many factors or many files is slower that
+# way. With an argument, sets it and returns the old value.
+parquet_dictionary_rows <- function(n) {
+  old <- parquet_state$dictionary_rows
+  if (missing(n)) {
+    return(old)
+  }
+  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0) {
+    rlang::abort("`n` must be a single number, 0 or more.", class = "cuplyr_error_parquet")
+  }
+  parquet_state$dictionary_rows <- as.double(n)
   invisible(old)
 }
 
@@ -389,9 +405,17 @@ parquet_diff <- function(want, got) {
 #' (class `cuplyr_warning_parquet_factor_na_level`, naming the column) and the
 #' column reads back as strings, with the missing value as `NA`.
 #' **A factor written by `arrow::write_parquet()` reads as a string
-#' column**: arrow keeps the levels in the parquet dictionary pages, which
-#' libcudf does not expose. If you need the factor, convert it afterwards, e.g.
+#' column**: arrow does not write the levels into the footer the way cuplyr
+#' does. If you need the factor, convert it afterwards, e.g.
 #' `mutate(f = factor(f, levels = ...))` on the collected data.
+#'
+#' With libcudf 26.10, factors in files that `write_parquet_gpu()` wrote are
+#' read without making a string for every row, which takes less GPU memory and
+#' mostly less time. This needs 1,000,000 rows or more over all files and no
+#' character column among those that are read: choose the columns with
+#' `columns =` or `select()`. Reads that a `filter()` narrows in the reader,
+#' and factors that are all `NA` in some row group or have so many or such long
+#' levels that the file does not store them once, are read by way of strings.
 #'
 #' ## Time zones
 #' A `POSIXct` column written by `write_parquet_gpu()` or by arrow keeps its
@@ -739,7 +763,7 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   threads <- cuplyr_opt("parquet_host_threads")
   ptr <- tryCatch(
     gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
-                     ftypes, stats_bad, threads, parquet_state$host_pages),
+                     ftypes, stats_bad, threads, parquet_state$host_pages, parquet_state$dictionary_rows),
     error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
   )
   parquet_raise_read_issues(ptr, cols, paths)
@@ -749,8 +773,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   bloom <- attr(ptr, "row_groups_after_bloom", exact = TRUE)
   host_chunks <- attr(ptr, "host_chunks", exact = TRUE)
   host_text <- attr(ptr, "host_text", exact = TRUE)
+  dictionaries <- attr(ptr, "dictionaries", exact = TRUE)
   for (a in c("rows_read", "row_groups_total", "row_groups_after_stats", "row_groups_after_bloom", "host_chunks",
-              "host_text", "lossy", "u64_over", "dec_over", "bad_factor")) {
+              "host_text", "dictionaries", "lossy", "u64_over", "dec_over", "bad_factor")) {
     attr(ptr, a) <- NULL
   }
 
@@ -764,7 +789,9 @@ lower_scan <- function(scan, schema, probe = TRUE) {
     row_groups_after_bloom = bloom,
     # column chunks made on the host, and how many of them were text it rewrote
     host_chunks = host_chunks,
-    host_text = host_text
+    host_text = host_text,
+    # factor columns that came as the file's dictionaries, not as a string per row
+    dictionaries = dictionaries
   )
   ptr
 }

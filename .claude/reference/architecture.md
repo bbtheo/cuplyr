@@ -998,6 +998,43 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
     them it rewrote.
+- **Factors come as dictionaries** when they are the only text of a read of cuplyr's own files (libcudf 26.10,
+  `output_dict_columns`; 26.02 has no such option). libcudf then gives the distinct strings and an index per
+  row, and `dictionary_to_codes()` looks the strings up among the levels: no string per row is made, which is
+  most of a factor's GPU memory and part of its time.
+  - *When*: libcudf's option holds for every flat text column, and with a filter or a row limit (a preview) it
+    makes the strings first and then a dictionary of them. So `gpu_parquet_read()` offers the factors only without
+    other text, a pushed condition or a limit, and `want_dictionaries()` decides from the footers, at each parse in
+    `read_files()`. The files need 1,000,000 rows together (`parquet_dictionary_rows()`), and every chunk with
+    rows of every factor has to be dictionary coded in version 1 data pages by its `encoding_stats`, with as
+    many values as its row group has rows. Otherwise the whole read stays on strings. A chunk of nothing but
+    nulls has no dictionary, so one row group in which a factor is all `NA` is enough.
+  - *Why 1,000,000 rows*: with fewer, one to three factors of few levels gain about 0.3 ms, but 30 or more
+    factors, or ten over 50 files, are slower (100 at 100,000 rows by 21 %, ten over 50 files at 400,000 by 8 %).
+    At 1,000,000 rows dictionaries took the same time or less in every table that was timed (up to 100 factors, 200
+    files and 1,000 row groups) but one: libcudf stacks the dictionaries of all row groups and drops the
+    duplicates, so long labels in small row groups cost more than a string per row. Three factors of 10,000 labels
+    of 70 characters in row groups of 5,000 rows take 25.8 ms instead of 23.1, with 334 MB instead of 466.
+  - *Whose files*: only those whose `created_by` begins with "cudf version". libcudf doesn't compare the number of
+    values of a version 2 data page with its number of rows, and with several row groups follows the index
+    of a row that no value was written for: one damaged byte loses the GPU, where the strings mostly give an error.
+    So version 2 pages have to be told apart, and arrow's footers call them version 1. Arrow writes no
+    levels of its own but keeps cuplyr's when it writes such a file anew.
+  - *The host* decides first, as for any other text. A chunk that it rewrites loses its dictionary and its
+    `encoding_stats`, so `want_dictionaries()`, which looks at the footers after `parquet_host_plan()`, leaves
+    the whole read on strings. That is the faster way: one factor of 60,000 to 100,000 levels and 1,000,000 rows
+    took 2 to 7 ms longer as a dictionary. A chunk that is only decompressed, or that `rewrite()` declines, keeps
+    its dictionary. Each pass of `read_files()` decides anew: one without the host can have dictionaries where
+    the first had strings.
+  - *What the file can get wrong*: a key that is no level is an error only if a row has it. libcudf (26.10.2)
+    reports an index past the keys itself. An index that nobody wrote can be anything: past the keys it
+    gives null, and a null more than libcudf reported is the same error. A footer that calls strings a
+    dictionary costs time and memory only. Two false counts that cancel out are the one case that can give wrong
+    levels without an error, since libcudf only compares the totals: two row groups of 1,000 rows whose rows and
+    values are 1,010 and 990 by the footer, or whose data pages hold 1,001 and 999 values by their headers. Rows
+    then take an index nobody wrote or one of their neighbours', or the GPU is lost. By way of strings such a
+    file loses the GPU too.
+  - `parquet_last_read()$dictionaries` counts the factor columns that came this way.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical
   type and no integer annotation of another width, the column order is TYPE_ORDER, the bounds are
