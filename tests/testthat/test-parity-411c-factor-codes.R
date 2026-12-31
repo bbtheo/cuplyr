@@ -8,7 +8,8 @@
 # - a column of text beside the factors (libcudf's option holds for every text column),
 # - a condition pushed into the reader (libcudf then makes the strings first),
 # - a factor with a column chunk that is not dictionary coded, by the footer, one that is all NA included
-#   (the codes would have to be made on the GPU, which takes more memory and time than the strings), or
+#   (the codes would have to be made on the GPU, which takes more memory and time than the strings),
+# - a footer that doesn't list its pages' encodings (`encoding_stats`; cuplyr's files do, DuckDB's don't), or
 # - libcudf 26.02, which has no such option.
 
 fc_has_codes <- function() package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10"
@@ -28,6 +29,19 @@ fc_duck <- function(sql, levels, options = "", envir = parent.frame()) {
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
   DBI::dbExecute(con, sprintf("COPY (%s) TO '%s' (FORMAT parquet, KV_METADATA {'cuplyr.levels.f': '%s'}%s)",
                               sql, path, parquet_encode_netstrings(levels), options))
+  path
+}
+
+# A cuplyr file of a factor `f` in which the footer's level `from` is changed to `to`, of the same length: the
+# rows and the dictionary keep `from`.
+fc_relabel <- function(f, from, to, envir = parent.frame()) {
+  path <- fc_file(data.frame(f = f), envir = envir)
+  bytes <- readBin(path, "raw", file.size(path))
+  old <- charToRaw(parquet_encode_netstrings(from))
+  at <- grepRaw(old, bytes, fixed = TRUE, all = TRUE)
+  stopifnot(length(at) == 1L, nchar(from) == nchar(to))
+  bytes[at + seq_along(old) - 1L] <- charToRaw(parquet_encode_netstrings(to))
+  writeBin(bytes, path)
   path
 }
 
@@ -133,7 +147,7 @@ test_that("#411: a factor whose dictionary the writer gave up is read as strings
                    factor(c(as.character(h), as.character(f)), levels = levels(f)))
 })
 
-test_that("#411: DuckDB's pages with levels in the footer read right", {
+test_that("#411: DuckDB's pages with levels in the footer read right, as strings", {
   skip_if_no_gpu()
   lv <- sprintf("k%04d", 0:999)
   sql <- "SELECT CASE WHEN i % 11 = 0 THEN NULL ELSE 'k' || lpad(((i * 7919) % 1000)::VARCHAR, 4, '0') END AS f, i::INTEGER AS i FROM range(200000) r(i)"
@@ -143,7 +157,7 @@ test_that("#411: DuckDB's pages with levels in the footer read right", {
     path <- fc_duck(sql, lv, o)
     for (threads in c(0, 4)) {
       withr::local_options(cuplyr.parquet_host_threads = threads)
-      expect_identical(fc_read(path, 1), list(f = want, i = as.integer(i)), info = paste(o, threads))
+      expect_identical(fc_read(path, 0), list(f = want, i = as.integer(i)), info = paste(o, threads))
     }
   }
 })
@@ -163,8 +177,8 @@ test_that("#411: the host threads don't rewrite the text of a factor that comes 
 
 test_that("#411: a value that is no level is the same error, and only when a row that is read has it", {
   skip_if_no_gpu()
-  # 'zz' is in the dictionary of the file; only row 5,000 has it
-  path <- fc_duck("SELECT CASE WHEN i = 4999 THEN 'zz' ELSE 'a' END AS f FROM range(5000) r(i)", c("a", "b"))
+  # 'zz' is in the dictionary of the file but no level; only row 5,000 has it
+  path <- fc_relabel(factor(rep(c("a", "zz"), c(4999, 1))), "zz", "qq")
   for (lazy in c(FALSE, TRUE)) {
     err <- expect_error(collect(read_parquet_gpu(path, lazy = lazy)), class = "cuplyr_error_parquet_invalid")
     expect_match(conditionMessage(err), "Column `f` of .* holds a value that is not one of the factor levels")
@@ -172,6 +186,10 @@ test_that("#411: a value that is no level is the same error, and only when a row
   # a preview reads the first rows, which are fine
   parquet_last_read(reset = TRUE)
   expect_output(print(read_parquet_gpu(path, lazy = TRUE)), "a")
+  expect_identical(parquet_last_read()$dictionaries, fc_codes(1))
+  # a level that no row has can be any
+  f <- factor(rep_len(c("a", NA), 4000), levels = c("a", "zz"))
+  expect_identical(fc_read(fc_relabel(f, "zz", "qq"), 1)$f, factor(as.character(f), levels = c("a", "qq")))
   # no level at all
   none <- fc_duck("SELECT 'a' AS f FROM range(3000) r(i)", character())
   expect_error(read_parquet_gpu(none, lazy = FALSE), class = "cuplyr_error_parquet_invalid")
@@ -196,7 +214,7 @@ test_that("#411: an error in a read as codes leaves nothing on the GPU", {
       failed
     })
   }
-  bad <- fc_duck("SELECT CASE WHEN i % 100 = 7 THEN 'zz' ELSE 'a' END AS f FROM range(50000) r(i)", c("a", "b"))
+  bad <- fc_relabel(factor(rep_len(c("a", "a", "zz"), 50000)), "zz", "qq")
   got <- held(bad)
   expect_true(got$value)
   expect_identical(got$held_bytes, 0)
