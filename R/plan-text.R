@@ -629,7 +629,7 @@ plan_step <- function(node) {
 # A source: the table on the GPU, a parquet scan, or the result of a CPU step.
 # `columns` is what a select the optimizer added on top of it keeps (folded into
 # the source's `columns read:` line).
-plan_source_block <- function(node, optimized, columns = NULL) {
+plan_source_block <- function(node, optimized, columns = NULL, rows = NULL) {
   all_columns <- .subset2(.subset2(node, "schema"), "names")
   columns_line <- paste0("  ", plan_columns_text(columns %||% all_columns, length(all_columns)))
   origin <- .subset2(node, "origin")
@@ -678,7 +678,8 @@ plan_source_block <- function(node, optimized, columns = NULL) {
       }, character(1))
       paste0("  reader filter: ", paste(texts, collapse = ", "))
     }
-    return(plan_block(c(head, paste0("  ", plan_columns_text(read, length(file_names))), filter_line)))
+    rows_line <- if (!is.null(rows)) paste0("  ", scan_rows_text(rows))
+    return(plan_block(c(head, paste0("  ", plan_columns_text(read, length(file_names))), rows_line, filter_line)))
   }
 
   plan_block(c("table on the GPU", columns_line))
@@ -710,7 +711,10 @@ plan_node_block <- function(node, optimized) {
         steps <- steps[-n_steps]
       }
     }
-    base <- plan_source_block(node, optimized, columns = fold)
+    # (the lowest slice step: one above it takes its rows from that one's)
+    slices <- if (optimized) Filter(function(s) identical(.subset2(s, "type"), "slice"), steps)
+    rows <- if (length(slices) > 0L) scan_rows_wanted(slices[[length(slices)]])
+    base <- plan_source_block(node, optimized, columns = fold, rows = rows)
   }
   blocks <- vector("list", length(steps) + 1L)
   blocks[[1L]] <- base

@@ -262,7 +262,7 @@ R files are named after their verb. The ones that aren't, or that hold more than
 | `R/window.R`, `R/across.R`, `R/colwise.R`, `R/pow.R`, `R/regex.R`, `R/roll.R` | window planning; `across()` expansion; `mutate_at()` and friends; `^`; regular expressions; `roll_*()` |
 | `R/summarise-post.R`, `R/minmax-warn.R` | arithmetic around reducers; dplyr's warning for `min()`/`max()` of nothing |
 | `R/fallback.R`, `R/verb-errors.R`, `R/mutate-errors.R` | the CPU route and its reasons; dplyr's error calls and contexts |
-| `R/io.R`, `R/io-csv.R`, `R/pushdown.R` | parquet, CSV, what a file scan takes from the plan |
+| `R/io.R`, `R/io-csv.R`, `R/pushdown.R`, `R/parquet-rows.R` | parquet, CSV, what a file scan takes from the plan; the rows it is asked for by position |
 | `R/tz.R`, `R/col-attrs.R`, `R/vctrs.R`, `R/generics.R` | zones; column attributes; the vctrs contract; dplyr's extension generics, `[`, `$` and assignment |
 | `R/binding.R`, `R/runtime.R`, `R/options.R`, `R/gpu-memory.R` | loading, installing, the options registry (`cuplyr_opt()`), memory reporting and the memory resource |
 
@@ -279,6 +279,7 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 | `transfer_io.cpp`, `transfer_staging.*`, `r_strings.hpp`, `r_to_column.hpp` | upload and collect |
 | `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp`, `io_common.hpp` | file readers, the footer check, what the readers share |
 | `parquet_host_pages.*`, `parquet_pages.hpp`, `parquet_text_pages.hpp`, `parquet_snappy.hpp` | decompressing Parquet pages on the host and rewriting those of text: which chunks, the threads, the page headers, the strings |
+| `parquet_rows.*`, `parquet_row_pages.hpp`, `parquet_host_work.hpp` | rows of a Parquet file by position: which row groups or pages, their cost, the upload; the decoder of single pages; files, threads and pinned slots, shared with `parquet_host_pages.cpp` |
 | `r_unwind.hpp` | `UnwindToken`: R calls that can jump out of C++ |
 | `sorted_path.*` | the sorted fast paths |
 | `memory_resource.cpp`, `cuplyr_mr.hpp`, `gpu_scope.cpp` | the memory resource, its RMM shims, release scopes |
@@ -998,6 +999,34 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
     them it rewrote.
+- **Rows by position** (`R/parquet-rows.R`, `parquet_rows.cpp`). libcudf reads whole column chunks whatever its row
+  limit says. So `head()`, `tail()` and `slice()` hand their positions to the scan below them, and it brings the rows'
+  pages or row groups.
+  - *Which plans*: `scan_rows_wanted()` alone says so, for `lower_slice()` and for `explain()`. Between the step
+    and the scan only `select()`, `rename()`, `collapse()` and `mutate()`s that neither signal nor hold a vector constant;
+    no pushed condition, preview or shared scan; no column whose read can signal (`scan_quiet_types`): a row that
+    isn't read can't have warned.
+  - *The rows* become ascending ranges by the row counts of the check's footers (`scan_rows_request()`,
+    `WantedRows`). Only files that hold some are opened. Another count in the read's own parse means that the file
+    changed in between: everything is read.
+  - *Pages* (`gpu_parquet_read_pages()`): goes by cuplyr's own footer walk (`FooterPlaces`; libcudf's parse alone takes
+    longer than such a read when there are many row groups), then from page header to page header; the threads
+    decode the pages that hold rows (`parquet_row_pages.hpp`) and columns share upload buffers of up to 1 MB.
+    `NULL`: not this way. It words no error; whatever it finds odd goes to the row groups and from there to the
+    routes of `read_files()`, so errors are those of an ordinary read. Only a lack of memory passes through, for
+    `wrap_gpu_call()`. A page that is read is checked to its end, and so is its dictionary. Not known to it: nested
+    columns, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, lz4, brotli, and the types that `kind_of()` leaves out.
+  - *Row groups* (`keep_row_groups()`): the others are taken out of the `FileMetaData` of each parse in `read_files()`,
+    before the host plan, the INT_MIN check and `want_dictionaries()`, so these see a smaller file.
+    `gpu_slice_ranges()` then maps `slice()`'s positions to the rows that came.
+  - *The choice* (`estimate()`, `groups_ms()`): estimated times, fitted on an RTX 5070 and a desktop CPU. Refit with
+    `parquet_rows_route("pages")` against `("groups")`. Where a footer doesn't say how many pages a chunk has, that
+    is taken for one, and only if that speaks against pages is a header read per column. Work is counted while
+    pages are read, by the sizes their headers say: past what the row groups would take, the read stops and goes there.
+    Whether a file is cold is asked last (`cold()` makes the kernel fetch bytes, and the host plan would take the
+    chunks for being there); if it goes to the row groups after that, the disk is asked for all of them.
+  - `parquet_last_read()$route` is "file", "groups" or "pages", `$rows_read` the rows that came to the GPU.
+  - `parquet_row_pages.hpp` reads untrusted bytes: the same holds as for `parquet_pages.hpp`.
 - **Factors come as dictionaries** when they are the only text of a read of cuplyr's own files (libcudf 26.10,
   `output_dict_columns`; 26.02 has no such option). libcudf then gives the distinct strings and an index per
   row, and `dictionary_to_codes()` looks the strings up among the levels: no string per row is made, which is

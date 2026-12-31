@@ -542,13 +542,12 @@ opt_render <- function(x) {
 #'   resource keeps before returning memory to the driver, 0 or more. Unset
 #'   (the default): no automatic release.
 #' * `cuplyr.parquet_pushdown`: `TRUE` (the default) or `FALSE`. `FALSE` reads
-#'   Parquet files without projection and predicate pushdown. See
-#'   [read_parquet_gpu()].
+#'   Parquet files without projection and predicate pushdown, and whole for a
+#'   `head()`, `tail()` or `slice()`. See [read_parquet_gpu()].
 #' * `cuplyr.parquet_host_threads`: the most CPU threads that decompress the
-#'   pages of a Parquet file, or rewrite its text, where that is faster than
-#'   on the GPU, a whole number from 0 (leave it to the GPU) to 16. The default
-#'   is 4. See
-#'   [read_parquet_gpu()].
+#'   pages of a Parquet file, decode those of a few rows, or rewrite its text,
+#'   where that is faster than on the GPU, a whole number from 0 (leave it to
+#'   the GPU) to 16. The default is 4. See [read_parquet_gpu()].
 #' * `cuplyr.roll_median` (`CUPLYR_ROLL_MEDIAN`): `"exact"` (the default) or
 #'   `"frollmedian"`, the engine of [roll_median()].
 #'

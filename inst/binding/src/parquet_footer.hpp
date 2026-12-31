@@ -49,6 +49,23 @@ FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size)
 // from several threads: plain C++ only, nothing thrown.
 FooterInfo parquet_open_footer(const std::string& path);
 
+// The same with where the pages are: the rows of each row group, and its column chunks, one per column in the order
+// of `names`. Filled when the walk knows the file. Not counted among the walks.
+struct FooterChunk {
+    int64_t at = 0, data_at = 0;    // file offsets: of the chunk, of its first data page
+    int64_t len = 0, unc = 0;       // its bytes in the file and uncompressed
+    int64_t values = 0;
+    int64_t type = -1, codec = -1;  // as the format numbers them
+    int64_t pages = 0;              // its data pages; 0: the footer doesn't say
+    bool optional = false;          // can the column hold nulls?
+    bool here = false;              // it lies in this file, by its numbers
+};
+struct FooterPlaces {
+    std::vector<int64_t> rows;
+    std::vector<FooterChunk> chunks;  // row group by row group
+};
+FooterInfo parquet_open_footer(const std::string& path, FooterPlaces& places);
+
 // How often the reader did what the tests count (parquet_footer_counts() in R). Counted
 // where it happens; atomic because the walk runs in threads.
 struct ParquetCounts {

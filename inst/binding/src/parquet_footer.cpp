@@ -373,7 +373,7 @@ int stat_width(const Elem& e) {
 
 class Footer {
 public:
-    Footer(const uint8_t* buf, size_t n) : r_{buf, n} {}
+    Footer(const uint8_t* buf, size_t n, FooterPlaces* places = nullptr) : r_{buf, n}, places_(places) {}
 
     // What the footer says of the table, for a file whose flat columns all have a type
     // leaf_type() knows; else `known` is false and libcudf has to be asked. Call after run().
@@ -429,6 +429,7 @@ public:
 
 private:
     Reader r_;
+    FooterPlaces* places_;           // null: nobody asks for them
     std::vector<Elem> elems_;
     std::vector<size_t> parent_;     // schema element -> its parent (the root's is 0)
     std::vector<size_t> leaf_elem_;  // leaf index -> schema element
@@ -732,6 +733,7 @@ private:
                     // (no addition that could overflow: past the limit the answer is "not sure")
                     if (n < 0 || n > kMaxRows || rg_rows_ > kMaxRows - n) sure_ = false;
                     else rg_rows_ += n;
+                    if (places_) places_->rows.push_back(n);
                     has_rows = true;
                     return true;
                 }
@@ -765,10 +767,22 @@ private:
         Stat st[4];  // max, min, max_value, min_value
         path_.clear();
         int64_t at[2] = {0, 0}, len[2] = {0, 0};  // the offset index and the column index
+        size_t elsewhere = 0;                     // the length of the path of another file
+        FooterChunk place;
+        int64_t dict_at = 0;
+        int64_t page_type = -1;
+        const auto number = [&](int wire, int64_t& v) {
+            if (wire != T_I64) return skip_as(wire, T_I64);
+            v = r_.i64(wire);
+            return true;
+        };
         r_.fields(2, [&](int id, int type) {
             switch (id) {
             case 3: break;
-            case 1: return skip_as(type, T_BINARY);
+            case 1:
+                if (type != T_BINARY) return skip_as(type, T_BINARY);
+                r_.binary(elsewhere);
+                return true;
             case 2: return skip_as(type, T_I64);
             case 4: case 6:
                 if (type != T_I64) return skip_as(type, T_I64);
@@ -808,15 +822,28 @@ private:
                     break;
                 case 2:
                     return skip_values(mtype_wire, T_I32, 4);
-                case 4: case 15: return skip_as(mtype_wire, T_I32);
-                case 6: case 7: case 10: case 11: case 14: return skip_as(mtype_wire, T_I64);
+                case 4:
+                    if (mtype_wire != T_I32) return skip_as(mtype_wire, T_I32);
+                    place.codec = r_.zigzag();
+                    return true;
+                case 15: return skip_as(mtype_wire, T_I32);
+                case 6: return number(mtype_wire, place.unc);
+                case 7: return number(mtype_wire, place.len);
+                case 11: return number(mtype_wire, dict_at);
+                case 10: case 14: return skip_as(mtype_wire, T_I64);
                 case 9:
-                    if (mtype_wire != T_I64) return skip_as(mtype_wire, T_I64);
-                    last_data_page_ = std::max(last_data_page_, r_.i64(mtype_wire));
+                    if (!number(mtype_wire, place.data_at)) return false;
+                    last_data_page_ = std::max(last_data_page_, place.data_at);
                     return true;
                 case 13:
                     return skip_structs(mtype_wire, 4, [&](int pid, int ptype) {
-                        return pid <= 3 ? skip_as(ptype, T_I32) : false;
+                        if (pid > 3) return false;
+                        if (ptype != T_I32) return skip_as(ptype, T_I32);
+                        const int64_t v = r_.zigzag();
+                        if (pid == 1) page_type = v;
+                        // (0 and 3: data pages; the type comes first)
+                        else if (pid == 3 && (page_type == 0 || page_type == 3) && v > 0 && place.pages + v <= INT32_MAX) place.pages += v;
+                        return true;
                     });
                 case 16:
                     if (mtype_wire != T_STRUCT) return skip_as(mtype_wire, T_STRUCT);
@@ -856,6 +883,15 @@ private:
             });
             return true;
         });
+
+        if (places_) {
+            place.values = num_values, place.type = mtype;
+            place.optional = elems_[leaf_elem_[leaf]].repetition == 1;
+            place.at = dict_at == 0 ? place.data_at : std::min(place.data_at, dict_at);
+            place.here = has_meta && elsewhere == 0 && place.at >= 4 && place.len > 0 && place.unc > 0 && place.codec >= 0 && place.codec <= 7 &&
+                         (dict_at == 0 || dict_at == place.at) && place.data_at - place.at < place.len;
+            places_->chunks.push_back(place);
+        }
 
         // libcudf takes the chunk of a column by its path, so a chunk that isn't
         // at its own leaf makes every chunk's statistics belong to a guess
@@ -975,10 +1011,11 @@ FooterVerdict parquet_footer_verdict(const uint8_t* buf, size_t n) {
     return Footer(buf, n).run();
 }
 
-FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size) {
+namespace {
+FooterInfo footer_info(const uint8_t* buf, size_t n, uint64_t file_size, FooterPlaces* places) {
     FooterInfo out;
     if (buf == nullptr || n == 0) return out;
-    Footer f(buf, n);
+    Footer f(buf, n, places);
     out.verdict = f.run();
     try {
         f.facts(out, file_size);
@@ -988,7 +1025,6 @@ FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size)
     return out;
 }
 
-namespace {
 bool read_at(int fd, char* to, size_t n, uint64_t at) {
     while (n > 0) {
         const ssize_t got = ::pread(fd, to, n, static_cast<off_t>(at));
@@ -1027,12 +1063,17 @@ bool read_footer_at(int fd, uint64_t size, std::string& buf, size_t& len_out) {
 }
 }  // namespace
 
+FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size) {
+    return footer_info(buf, n, file_size, nullptr);
+}
+
 ParquetCounts& parquet_counts() {
     static ParquetCounts c;
     return c;
 }
 
-FooterInfo parquet_open_footer(const std::string& path) {
+namespace {
+FooterInfo open_footer(const std::string& path, FooterPlaces* places) {
     FooterInfo out;
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return out;
@@ -1043,9 +1084,9 @@ FooterInfo parquet_open_footer(const std::string& path) {
             std::string buf;
             size_t len = 0;
             if (st.st_size >= 12 && read_footer_at(fd, static_cast<uint64_t>(st.st_size), buf, len)) {
-                FooterInfo in = parquet_footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len,
-                                                    static_cast<uint64_t>(st.st_size));
-                parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
+                FooterInfo in = footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len,
+                                            static_cast<uint64_t>(st.st_size), places);
+                if (!places) parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
                 in.regular = true;
                 out = std::move(in);
             }
@@ -1054,6 +1095,16 @@ FooterInfo parquet_open_footer(const std::string& path) {
         out.known = false;
     }
     ::close(fd);
+    return out;
+}
+}  // namespace
+
+FooterInfo parquet_open_footer(const std::string& path) { return open_footer(path, nullptr); }
+
+FooterInfo parquet_open_footer(const std::string& path, FooterPlaces& places) {
+    FooterInfo out = open_footer(path, &places);
+    const size_t cols = out.names.size();
+    if (out.known && (places.rows.size() != size_t(out.row_groups) || places.chunks.size() != places.rows.size() * cols)) out.known = false;
     return out;
 }
 

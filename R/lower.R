@@ -440,8 +440,14 @@ lower_distinct <- function(ast, source_ptr) {
 # `n=`/`prop=` clamping and slice()'s index checks happen in C++: they need the
 # row count, which is only known once the input has run.
 lower_slice <- function(ast, source_ptr) {
-  input_ptr <- lower_and_execute(ast$input, source_ptr)
+  if (!is.null(want <- scan_rows_wanted(ast)) && !identical(parquet_state$rows_route, "file")) {
+    return(lower_scan_rows(ast, want, source_ptr))
+  }
+  lower_slice_step(ast, lower_and_execute(ast$input, source_ptr))
+}
 
+# The step itself, given its input table.
+lower_slice_step <- function(ast, input_ptr) {
   switch(ast$mode,
     "head" = gpu_slice_head(input_ptr, ast$amount, ast$is_prop),
     "tail" = gpu_slice_tail(input_ptr, ast$amount, ast$is_prop),

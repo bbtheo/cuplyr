@@ -573,6 +573,12 @@
   5070 ten factors of 1e6 rows need 59 MB while they are read instead of 156,
   and take 5.3 ms instead of 7.3. The help page says which reads gain (#411).
 
+* `head()`, `tail()` and `slice()` on a lazy `read_parquet_gpu()` table read only
+  the part of the file that holds their rows: on an RTX 5070 the first ten of
+  1e6 rows of a DuckDB file take about 1.2 ms instead of 9.6. Damage in the rest
+  of the file then goes unnoticed; `options(cuplyr.parquet_pushdown = FALSE)`
+  reads the whole file as before (#412).
+
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
   3.5)` checks `x > 1000L` only while reading, and `explain()` shows each

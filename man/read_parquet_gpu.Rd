@@ -202,7 +202,8 @@ after the read, unless a remaining condition holds a missing value (\code{NA}),
 reads no column or is not logical on its own: then the whole filter is
 applied after the read too.
 The answer is the same either way.
-\code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off.
+\code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off, and the reading of
+single rows (below) too.
 A scan that one plan uses more than once (a table joined with itself) is
 read once for all its uses, so a \code{filter()} that only one use applies is
 applied after the read; when every use filters with conditions the reader
@@ -228,6 +229,25 @@ pushed, the read stops with an error of class
 Statistics that are consistent but false (bounds that aren't the real ones,
 or "all missing" with no bounds for a row group that holds values) can't be
 detected from the footer.
+}
+
+\subsection{Rows by position}{
+
+\code{head()}, \code{tail()}, \code{slice_head()}, \code{slice_tail()} and \code{slice()} read only the
+part of the files that holds their rows: single pages, which the CPU threads
+decode (see Decompression), or whole row groups, whichever is estimated to be
+faster. That goes for a number of rows or positive positions, on a scan or on
+\code{select()}, \code{rename()} and \code{mutate()} steps after it that look at one row at a
+time. The whole file is read after any other step, for \verb{prop =} or negative
+positions in \code{slice()}, when \code{slice()} names many rows all over the file, and for
+a column whose read can warn (a DECIMAL, a nanosecond timestamp or an unsigned
+64-bit integer). The rows are the same either way. \code{explain()} shows which rows
+a scan is asked for.
+
+What isn't read isn't checked. A damaged page is an error when one of its rows is
+needed and goes unnoticed otherwise, and so does a file of several that
+doesn't fit the others in a detail that only a read finds.
+\code{options(cuplyr.parquet_pushdown = FALSE)} always reads the whole file.
 }
 
 \subsection{Decompression}{

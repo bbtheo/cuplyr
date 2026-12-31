@@ -516,7 +516,8 @@ parquet_diff <- function(want, got) {
 #' reads no column or is not logical on its own: then the whole filter is
 #' applied after the read too.
 #' The answer is the same either way.
-#' `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns off.
+#' `options(cuplyr.parquet_pushdown = FALSE)` turns both pushdowns off, and the reading of
+#' single rows (below) too.
 #' A scan that one plan uses more than once (a table joined with itself) is
 #' read once for all its uses, so a `filter()` that only one use applies is
 #' applied after the read; when every use filters with conditions the reader
@@ -542,6 +543,23 @@ parquet_diff <- function(want, got) {
 #' Statistics that are consistent but false (bounds that aren't the real ones,
 #' or "all missing" with no bounds for a row group that holds values) can't be
 #' detected from the footer.
+#'
+#' ## Rows by position
+#' `head()`, `tail()`, `slice_head()`, `slice_tail()` and `slice()` read only the
+#' part of the files that holds their rows: single pages, which the CPU threads
+#' decode (see Decompression), or whole row groups, whichever is estimated to be
+#' faster. That goes for a number of rows or positive positions, on a scan or on
+#' `select()`, `rename()` and `mutate()` steps after it that look at one row at a
+#' time. The whole file is read after any other step, for `prop =` or negative
+#' positions in `slice()`, when `slice()` names many rows all over the file, and for
+#' a column whose read can warn (a DECIMAL, a nanosecond timestamp or an unsigned
+#' 64-bit integer). The rows are the same either way. `explain()` shows which rows
+#' a scan is asked for.
+#'
+#' What isn't read isn't checked. A damaged page is an error when one of its rows is
+#' needed and goes unnoticed otherwise, and so does a file of several that
+#' doesn't fit the others in a detail that only a read finds.
+#' `options(cuplyr.parquet_pushdown = FALSE)` always reads the whole file.
 #'
 #' ## Decompression
 #' A GPU decompresses many small pages fast and a large one slowly, and files
@@ -682,9 +700,9 @@ parquet_make_scan <- function(paths, columns) {
 }
 
 # Hold the files of a scan to what they were when it was opened: an error when one changed.
-# Returns list(nrow, stats_bad): their rows, and the columns whose statistics are untrusted
-# in the footers as they are now (the INT_MIN check of the read goes by these, not by the
-# open's).
+# Returns list(nrow, row_groups, stats_bad): the rows of each file, the row groups of all, and
+# the columns whose statistics are untrusted in the footers as they are now (the INT_MIN check
+# of the read goes by these, not by the open's).
 scan_check_files <- function(scan) {
   paths <- scan$paths
   probe <- parquet_probe(paths)
@@ -722,13 +740,14 @@ scan_check_files <- function(scan) {
                   bullets = c(x = "A min() or max() in this plan was typed from the rows the file had; dplyr types it differently for none.",
                               i = "Call `read_parquet_gpu()` again."))
   }
-  list(nrow = nrow,
+  list(nrow = probe$nrow, row_groups = sum(probe$row_groups),
        stats_bad = unique(unlist(lapply(infos, function(i) i$stats_bad), use.names = FALSE)) %||% character())
 }
 
 # Read a scan: probe the footers again, compare them with the scan's fingerprint,
 # read, normalise, report. `schema` is the R-facing schema of the columns the read
-# returns. `scan$limit` (a preview) reads only that many rows. Returns the pointer
+# returns. `scan$limit` (a preview) reads only that many rows, `scan$rows` those that a step
+# above takes by position, and is told what came (lower_scan_rows()). Returns the pointer
 # to the GPU table. `probe = FALSE`: the scan was made from these footers just now.
 lower_scan <- function(scan, schema, probe = TRUE) {
   if (identical(scan$format, "csv")) {
@@ -737,7 +756,10 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   paths <- scan$paths
   # (a scan made a moment ago has its open's verdict still; else the fresh one from the check)
   stats_bad <- scan$stats_bad %||% character()
-  if (probe) stats_bad <- scan_check_files(scan)$stats_bad
+  if (probe) {
+    check <- scan_check_files(scan)
+    stats_bad <- check$stats_bad
+  }
 
   cols <- scan$columns %||% scan$file_names
   if (!identical(cols, schema$names)) {
@@ -761,13 +783,34 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   atoms <- unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE)
   pushed <- vapply(scan$predicates, function(p) p$text, character(1))
   threads <- cuplyr_opt("parquet_host_threads")
-  ptr <- tryCatch(
-    gpu_parquet_read(paths, scan$columns, limit, unname(schema$types), lvls, atoms %||% list(), cols,
-                     ftypes, stats_bad, threads, parquet_state$host_pages, parquet_state$dictionary_rows),
-    error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed)
-  )
+  types <- unname(schema$types)
+  rows_wanted <- if (!is.null(scan$rows)) scan_rows_request(scan$rows, check$nrow)
+  route <- "file"
+  ptr <- tryCatch({
+    mode <- parquet_state$rows_route
+    ptr <- if (!is.null(rows_wanted) && threads > 0 && !identical(mode, "groups")) {
+      gpu_parquet_read_pages(paths, rows_wanted, types, lvls, cols, ftypes, threads, identical(mode, "pages"))
+    }
+    if (is.null(ptr)) {
+      gpu_parquet_read(paths, scan$columns, limit, types, lvls, atoms %||% list(), cols, ftypes, stats_bad, threads,
+                       parquet_state$host_pages, parquet_state$dictionary_rows, rows_wanted)
+    } else {
+      route <- "pages"
+      ptr
+    }
+  }, error = function(e) parquet_cpp_error(e, paths, "invalid", "read", pushed = pushed))
   parquet_raise_read_issues(ptr, cols, paths)
-  rows <- attr(ptr, "rows_read", exact = TRUE)
+  if (!is.null(rows_wanted)) {
+    # (a file that changed since the check was read whole: nothing is left out)
+    from <- if (route == "pages") rows_wanted$from else attr(ptr, "kept_from", exact = TRUE)
+    to <- if (route == "pages") rows_wanted$to else attr(ptr, "kept_to", exact = TRUE)
+    if (!is.null(from)) {
+      scan$rows$from <- from
+      scan$rows$to <- to
+      if (route != "pages" && (identical(mode, "groups") || sum(to - from) < sum(check$nrow))) route <- "groups"
+    }
+  }
+  rows <- attr(ptr, "rows_read", exact = TRUE) %||% sum(to - from)
   total <- attr(ptr, "row_groups_total", exact = TRUE)
   after <- attr(ptr, "row_groups_after_stats", exact = TRUE)
   bloom <- attr(ptr, "row_groups_after_bloom", exact = TRUE)
@@ -775,7 +818,7 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   host_text <- attr(ptr, "host_text", exact = TRUE)
   dictionaries <- attr(ptr, "dictionaries", exact = TRUE)
   for (a in c("rows_read", "row_groups_total", "row_groups_after_stats", "row_groups_after_bloom", "host_chunks",
-              "host_text", "dictionaries", "lossy", "u64_over", "dec_over", "bad_factor")) {
+              "host_text", "dictionaries", "kept_from", "kept_to", "lossy", "u64_over", "dec_over", "bad_factor")) {
     attr(ptr, a) <- NULL
   }
 
@@ -783,8 +826,10 @@ lower_scan <- function(scan, schema, probe = TRUE) {
     paths = paths,
     columns = cols,
     predicates = pushed,
+    # "pages" or "groups": only those that hold the rows a step takes by position
+    route = route,
     rows_read = rows,
-    row_groups_total = total,
+    row_groups_total = if (is.null(rows_wanted)) total else as.integer(check$row_groups),
     row_groups_after_stats = after,
     row_groups_after_bloom = bloom,
     # column chunks made on the host, and how many of them were text it rewrote
