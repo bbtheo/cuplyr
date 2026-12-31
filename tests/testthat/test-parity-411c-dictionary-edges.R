@@ -183,3 +183,22 @@ test_that("#411: levels that change after a lazy open are the same error", {
   expect_match(conditionMessage(err), "the factor levels or time zones stored in the footer changed")
   expect_identical(fe_read(path)$data, as.list(d))
 })
+
+test_that("#411: for factors that come as dictionaries the host rule asks how long the strings are", {
+  skip_if_no_gpu()
+  skip_if_not(fe_new(), "libcudf has no dictionary output")
+  fe_always()
+  withr::local_options(cuplyr.parquet_host_threads = 4)
+  # 50,000 strings: if they had one byte each, the walk over them would take so long that the host seemed not to
+  # matter. The footer doesn't say how long they are, a page header of each column does
+  lv <- sprintf("level%05d", 1:50000)
+  d <- as.data.frame(lapply(c(a = 7L, b = 11L, c = 13L), function(k) {
+    structure(as.integer((seq_len(400000) * k * 7919) %% 50000) + 1L, levels = lv, class = "factor")
+  }))
+  path <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(d), path)
+  invisible(parquet_footer_counts(reset = TRUE))
+  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = 3L))
+  expect_identical(parquet_footer_counts()[["rule_header"]], 3)
+  expect_identical(parquet_last_read()$host_text, 0L)
+})

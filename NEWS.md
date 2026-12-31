@@ -574,12 +574,14 @@
   longer makes a string for every row. On an RTX 5070 a factor of 500 levels
   and 1e6 rows needs 8 MB of GPU memory while it is read instead of 37 and
   takes 1.8 ms instead of 2.4, and ten factors need 59 MB instead of 156 and
-  take 5.3 ms instead of 7.3. This needs libcudf 26.10, 100,000 rows or more,
-  and factors as the only text that is read (choose them with `columns =` or
-  `select()`). Other reads work as before: with a character column, with a
-  `filter()` that the reader applies, and with a factor that is all `NA` in
-  some row group or has so many or such long levels that the file doesn't store
-  them once. Values, levels and errors are unchanged (#411).
+  take 5.3 ms instead of 7.3. One factor of 60,000 or more levels can take
+  longer (100,000 levels: 23 ms instead of 16). This needs libcudf 26.10,
+  1,000,000 rows or more, and factors as the only text that is read (choose
+  them with `columns =` or `select()`). Other reads work as before: with a
+  character column, with a `filter()` that the reader applies, and with a
+  factor that is all `NA` in some row group or has so many or such long levels
+  that the file doesn't store them once. Values, levels and errors are
+  unchanged (#411).
 
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
   GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==

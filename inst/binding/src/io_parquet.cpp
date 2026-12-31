@@ -410,27 +410,27 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
 }
 
 // Does the footer entry of a chunk of `rows` rows say that it has a value for each, and that all its data
-// pages are of version 1 and coded with a dictionary? Not version 2 pages: their header has a number of
-// rows beside the number of values, libcudf doesn't compare the two, and rows without a value get an index
-// nobody wrote, which it follows unchecked.
+// pages are of version 1 and coded with a dictionary, by the name libcudf gives that in such pages? Not
+// version 2 pages: their header has a number of rows beside the number of values, libcudf doesn't compare the
+// two, and rows without a value get an index nobody wrote, which it follows unchecked.
 bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t rows) {
     using cudf::io::parquet::Encoding;
     using cudf::io::parquet::PageType;
     if (!m.encoding_stats || m.num_values != rows) return false;
     bool any = false;
     for (const auto& e : *m.encoding_stats) {
-        if (e.page_type == PageType::DICTIONARY_PAGE || e.count <= 0) continue;
-        const bool coded = e.encoding == Encoding::PLAIN_DICTIONARY || e.encoding == Encoding::RLE_DICTIONARY;
-        if (e.page_type != PageType::DATA_PAGE || !coded) return false;
+        if (e.page_type == PageType::DICTIONARY_PAGE) continue;
+        if (e.page_type != PageType::DATA_PAGE || e.encoding != Encoding::PLAIN_DICTIONARY) return false;
         any = true;
     }
     return any;
 }
 
 // Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
-// together (below that many factors are slower as such), and every chunk with rows of these columns is coded with a
-// dictionary. libcudf turns a column with any other chunk (one of nothing but nulls has no dictionary either)
-// into strings and then makes a dictionary of those, which takes more time and memory than the strings alone.
+// together (with fewer, the strings are faster for many factors, many levels or many files), and every chunk
+// with rows of these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of
+// nothing but nulls has no dictionary either) into strings and then makes a dictionary of those, which takes
+// more time and memory than the strings alone.
 // Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
 bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
     std::unordered_map<std::string, int> want;
@@ -1117,7 +1117,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     const std::string mode = r_scalar_utf8(host_pages);
     host.use = mode == "all" ? HostUse::All : mode == "rewrite" ? HostUse::Rewrite : HostUse::Rule;
     if (host.threads <= 0) host.use = HostUse::Needed;
-    const double limit = Rf_asReal(num_rows);
+    const double limit = Rf_asReal(num_rows), min_rows = Rf_asReal(dictionary_rows);
     // (the first rows of a file are no more than libcudf decompresses fast)
     if (limit >= 0 && host.use == HostUse::Rule) host.use = HostUse::Needed;
     if (limit >= 0) host.rows = static_cast<int64_t>(limit);
@@ -1153,7 +1153,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         }
     }
 
-    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, Rf_asReal(dictionary_rows));
+    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, min_rows);
 
     const auto& info = got.table.metadata.schema_info;
     auto cols = got.table.tbl->release();

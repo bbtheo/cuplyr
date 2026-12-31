@@ -1087,9 +1087,10 @@ constexpr double kLeastDict = 48 << 10;  // a dictionary of fewer bytes isn't lo
 
 // What the footer says of a chunk's pages. It gives the dictionary page's place, and usually how many data pages there
 // are, which are about equally large. Where it leaves something open (that count, in files of older writers, or how
-// long the strings of a dictionary are) this is what speaks most for the host: one page, and strings of one byte. A
-// chunk under 64 KB isn't worth asking.
-Shape shape_of(const Candidate& k) {
+// long the strings of a dictionary are) this is what speaks most for the host: one page, and strings of one byte, whose
+// long walk it can save by rewriting; without `rewrite` the walk is the GPU's in any case, and the shortest, over one
+// string, speaks most for the host. A chunk under 64 KB isn't worth asking.
+Shape shape_of(const Candidate& k, bool rewrite) {
     using cudf::io::parquet::Encoding;
     const auto& m = k.chunk->meta_data;
     const double unc = double(m.total_uncompressed_size);
@@ -1111,7 +1112,7 @@ Shape shape_of(const Candidate& k) {
     }
     s.data = (unc - s.dict) / pages, s.pages = pages;
     s.ask_dict = k.text && s.dict >= kLeastDict;
-    s.string = s.ask_dict ? 5 : unc / double(m.num_values);
+    s.string = s.ask_dict ? (rewrite ? 5 : s.dict) : unc / double(m.num_values);
     return s;
 }
 
@@ -1225,7 +1226,7 @@ size_t choose(std::span<Candidate> c, int threads, bool rewrite) {
 // The same from the footers, and from page headers if the footers leave it open.
 size_t pick_faster(std::span<Candidate> c, const std::vector<File>& files, int threads, bool rewrite) {
     bool open = false;
-    for (Candidate& k : c) k.shape = shape_of(k), open = open || k.shape.ask_data || k.shape.ask_dict;
+    for (Candidate& k : c) k.shape = shape_of(k, rewrite), open = open || k.shape.ask_data || k.shape.ask_dict;
     const size_t take = choose(c, threads, rewrite);
     if (take == 0 || !open) return take;
     ask_headers(c, files);
