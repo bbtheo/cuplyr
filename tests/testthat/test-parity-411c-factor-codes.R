@@ -12,7 +12,8 @@
 #   (the codes would have to be made on the GPU, which takes more memory and time than the strings),
 # - a file that libcudf didn't write, by the footer's `created_by`: other writers' footers don't say whether
 #   the pages are of version 2, and a damaged one of those can cost the session its GPU,
-# - fewer rows than parquet_dictionary_rows(), 100,000 by default, where the strings are as fast, or
+# - fewer rows than parquet_dictionary_rows(), 1,000,000 by default: with many factors, many levels or many
+#   files the strings are faster there, or
 # - libcudf 26.02, which has no such option.
 #
 # parquet_dictionary_rows(n) is internal: with no argument the limit, with one it sets it and returns the old
@@ -233,14 +234,14 @@ test_that("#411: a preview of a factor shows the first rows, by way of strings",
 
 test_that("#411: a small table is read as strings, a larger one as codes", {
   skip_if_no_gpu()
-  expect_identical(parquet_dictionary_rows(), 1e5)
-  f <- factor(rep_len(c("b", NA, "a"), 1e5), levels = c("b", "a"))
+  expect_identical(parquet_dictionary_rows(), 1e6)
+  f <- factor(rep_len(c("b", NA, "a"), 1e6), levels = c("b", "a"))
   expect_identical(fc_read(fc_file(data.frame(f = f)), 1)$f, f)
-  expect_identical(fc_read(fc_file(data.frame(f = f), row_group_size = 40000), 1)$f, f)
+  expect_identical(fc_read(fc_file(data.frame(f = f), row_group_size = 4e5), 1)$f, f)
   expect_identical(fc_read(fc_file(data.frame(f = f[-1])), 0)$f, f[-1])
   # the rows of all files count
-  half <- fc_file(data.frame(f = f[1:50001]))
-  expect_identical(fc_read(c(half, half), 1)$f, f[c(1:50001, 1:50001)])
+  half <- fc_file(data.frame(f = f[1:500001]))
+  expect_identical(fc_read(c(half, half), 1)$f, f[c(1:500001, 1:500001)])
 })
 
 test_that("#411: an error in a read as codes leaves nothing on the GPU", {
