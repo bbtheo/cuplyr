@@ -576,8 +576,9 @@
   instead of 7.2. Only reads whose text columns are all factors gain (choose them
   with `columns =` or `select()`), and only with libcudf 26.10. A read that also
   has a character column, a read with a `filter()` on a number or date that the
-  reader applies, and a factor with so many or such long levels that the file
-  doesn't store them once are read as before. Values, levels and errors are
+  reader applies, and a read with a factor that is all `NA` in some row group, or
+  has so many or such long levels that the file doesn't store them once, work as
+  before. Values, levels and errors are
   unchanged (#411).
 
 * A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the

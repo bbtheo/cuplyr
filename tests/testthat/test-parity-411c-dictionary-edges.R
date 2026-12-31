@@ -67,14 +67,18 @@ test_that("#411: an index past the dictionary is an error", {
   expect_identical(fe_read(path)$data, as.list(d))
 })
 
-test_that("#411: a factor without a value doesn't keep the others from coming as dictionaries", {
+test_that("#411: a factor without a value in some row group keeps the whole read on strings", {
   skip_if_no_gpu()
   d <- data.frame(f = factor(rep_len(c("x", "y", NA), 4000L)), none = factor(rep(NA, 4000L), levels = c("u", "v")),
                   g = factor(rep(c("p", NA), each = 2000L), levels = c("q", "p")))
   path <- withr::local_tempfile(fileext = ".parquet")
   write_parquet_gpu(tbl_gpu(d), path, row_group_size = 1000L)
-  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = if (fe_new()) 3L else 0L))
-  # alone there is no dictionary to ask for
+  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = 0L))
+  # `g` is all NA in the last two of four row groups
+  write_parquet_gpu(tbl_gpu(d[c("f", "g")]), path, row_group_size = 1000L)
+  expect_identical(fe_read(path), list(data = as.list(d[c("f", "g")]), dictionaries = 0L))
+  write_parquet_gpu(tbl_gpu(d["f"]), path, row_group_size = 1000L)
+  expect_identical(fe_read(path), list(data = as.list(d["f"]), dictionaries = as.integer(fe_new())))
   write_parquet_gpu(tbl_gpu(d["none"]), path)
   expect_identical(fe_read(path), list(data = as.list(d["none"]), dictionaries = 0L))
 })

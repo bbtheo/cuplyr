@@ -430,11 +430,10 @@ bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m) {
     return any;
 }
 
-// Is every chunk of the text columns `factors` coded with a dictionary, by the footers? libcudf turns a
-// column with any other chunk into strings and then makes a dictionary of those, which takes more time and
-// memory than the strings alone. A chunk of nothing but nulls has no dictionary either, and its column goes
-// that way too, but it doesn't stop the read: the other factors gain more than that one loses. (A row group
-// without rows counts as that.) A false footer costs time and memory; the values are right.
+// Is every chunk with rows of the text columns `factors` coded with a dictionary, by the footers? libcudf
+// turns a column with any other chunk (one of nothing but nulls has no dictionary either) into strings and
+// then makes a dictionary of those, which takes more time and memory than the strings alone. A false footer
+// costs just that; the values are right.
 bool all_dictionary_coded(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors) {
     std::unordered_map<std::string, int> want;
     for (size_t j = 0; j < factors.size(); ++j) want.emplace(factors[j], static_cast<int>(j));
@@ -442,11 +441,11 @@ bool all_dictionary_coded(const std::vector<FileMetaData>& md, const std::vector
     for (const auto& f : md) {
         const std::vector<int> col = column_of_element(f, want);
         for (const auto& rg : f.row_groups) {
+            if (rg.num_rows == 0) continue;
             for (const auto& c : rg.columns) {
                 if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() || col[c.schema_idx] < 0) continue;
-                const auto& m = c.meta_data;
-                if (dictionary_coded(m)) any = true;
-                else if (m.statistics.null_count != m.num_values) return false;
+                if (!dictionary_coded(c.meta_data)) return false;
+                any = true;
             }
         }
     }
