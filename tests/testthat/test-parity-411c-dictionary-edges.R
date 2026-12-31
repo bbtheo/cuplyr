@@ -51,7 +51,7 @@ test_that("#411: an index past the dictionary is an error", {
   path <- withr::local_tempfile(fileext = ".parquet")
   d <- data.frame(f = factor(rep_len(c("a", "b", "c"), 3000L)))
   write_parquet_gpu(tbl_gpu(d), path, compression = "none")
-  expect_identical(fe_read(path)$data, as.list(d))
+  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = as.integer(fe_new())))
   b <- readBin(path, "raw", file.size(path))
   n <- length(b)
   same <- rle(b[seq_len(n - 3L)] == b[4:n] & b[seq_len(n - 3L)] != b[2:(n - 2L)])

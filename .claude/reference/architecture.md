@@ -1005,12 +1005,13 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *When*: libcudf's option holds for every flat text column, and with a filter it makes the strings first, so
     `gpu_parquet_read()` offers the factors only without other text and without a pushed condition.
     `all_dictionary_coded()` decides from the footers, at each parse in `read_files()`: every chunk with rows of
-    every factor has to be dictionary coded, or the whole read stays on strings, because libcudf would make the
+    every factor has to be dictionary coded in version 1 data pages by its `encoding_stats` (which files of
+    cuplyr and DuckDB have; `encodings` alone doesn't do), or the whole read stays on strings, because libcudf would make the
     strings of that column and then a dictionary of them. A chunk of nothing but nulls has no dictionary, so one
     row group in which a factor is all `NA` is enough. A false footer costs time and memory, never a value.
-    Version 2 data pages (by `encoding_stats`) stay on strings too: libcudf doesn't check their number of values against
-    their rows, and with several row groups it follows the index of a row that no value was written for, which
-    lost the GPU where the strings gave an error. cuplyr writes version 1.
+    Version 2 data pages are out because libcudf doesn't check their number of values against
+    their rows, and with several row groups follows the index of a row that no value was written for, which
+    lost the GPU where the strings gave an error.
   - *The host* (`HostRequest::codes`): such chunks may be decompressed there but are never rewritten, since that
     takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it. The one layout
     this is slower for is a page of about a million rows (DuckDB with a row group that large).

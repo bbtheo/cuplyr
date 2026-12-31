@@ -409,26 +409,20 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
     return ok;
 }
 
-// Are the values of a chunk all in dictionary pages, by its footer entry? `encodings` doesn't say what
-// an encoding is for, so PLAIN counts as pages of values, unless `encoding_stats` tells the pages apart.
-// Not with version 2 pages: their header has a number of rows beside the number of values, libcudf doesn't
-// compare the two, and rows without a value get an index nobody wrote, which it follows unchecked.
+// Does the footer entry of a chunk say that all its data pages are of version 1 and coded with a
+// dictionary? Only `encoding_stats` can say it, which cuplyr's files have. Not version 2 pages: their
+// header has a number of rows beside the number of values, libcudf doesn't compare the two, and rows
+// without a value get an index nobody wrote, which it follows unchecked.
 bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m) {
     using cudf::io::parquet::Encoding;
     using cudf::io::parquet::PageType;
-    const auto coded = [](Encoding e) { return e == Encoding::PLAIN_DICTIONARY || e == Encoding::RLE_DICTIONARY; };
+    if (!m.encoding_stats) return false;
     bool any = false;
-    if (m.encoding_stats && !m.encoding_stats->empty()) {
-        for (const auto& e : *m.encoding_stats) {
-            if (e.page_type == PageType::DICTIONARY_PAGE || e.count <= 0) continue;
-            if (e.page_type != PageType::DATA_PAGE || !coded(e.encoding)) return false;
-            any = true;
-        }
-        return any;
-    }
-    for (const Encoding e : m.encodings) {
-        if (coded(e)) any = true;
-        else if (e != Encoding::RLE && e != Encoding::BIT_PACKED) return false;  // (those two: levels)
+    for (const auto& e : *m.encoding_stats) {
+        if (e.page_type == PageType::DICTIONARY_PAGE || e.count <= 0) continue;
+        const bool coded = e.encoding == Encoding::PLAIN_DICTIONARY || e.encoding == Encoding::RLE_DICTIONARY;
+        if (e.page_type != PageType::DATA_PAGE || !coded) return false;
+        any = true;
     }
     return any;
 }
