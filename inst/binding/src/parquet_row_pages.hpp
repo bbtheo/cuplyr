@@ -5,10 +5,11 @@
 // comes out is what cuplyr's table holds: the types R/io.R's type map gives, INT_MIN as null, factors as codes.
 //
 // Nothing in a page is believed. A page that is read is gone through to its end, whichever rows of it are wanted,
-// and so is the dictionary it uses: every level, index, length and run is checked against the bytes left, and
-// bytes left over count as damage. Whatever doesn't fit, or isn't known here, throws PageError, and the read takes
-// another way, which finds its own words for it. Plain C++ without libcudf or R, so that it can run under a
-// sanitizer on its own.
+// and so is the dictionary it uses: every level, index, length and run is checked against the bytes left. Bytes left
+// over count as damage in a dictionary, after PLAIN values and after delta runs and their strings; after levels,
+// dictionary indices and RLE booleans they are ignored. Whatever doesn't fit, or isn't known here, throws PageError, and
+// the read takes another way, which finds its own words for it. Plain C++ without libcudf or R, so that it can run under
+// a sanitizer on its own.
 #ifndef CUPLYR_PARQUET_ROW_PAGES_HPP
 #define CUPLYR_PARQUET_ROW_PAGES_HPP
 

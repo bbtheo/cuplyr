@@ -43,7 +43,9 @@ select(carrier, z)
 the result of a step that ran on the CPU starts the plan, with the columns the plan reads
 from it: \verb{columns read: 5 of 41 (...)} is a scan reading 5 of the file's
 41 columns. A parquet scan also shows the comparisons the reader applies
-(\verb{reader filter:}), written as code.
+(\verb{reader filter:}), written as code, and the rows that a \code{head()}, \code{tail()} or
+\code{slice()} after it asks for by position (\verb{rows needed: first 10}). More than
+those may be read, up to the whole file where that is faster.
 \item A step that fell back to the CPU shows the verb, the expression, why it
 could not run on the GPU (the reason of the \link{cuplyr-fallback} notice) and
 the plan it computed at that call. The newest three CPU steps are shown;

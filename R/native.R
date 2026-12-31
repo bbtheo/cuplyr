@@ -358,12 +358,8 @@ gpu_parquet_read_pages <- function(paths, rows, targets, levels, expect, expect_
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read_pages`, paths, rows, targets, levels, expect, expect_types, host_threads, always)
 }
 
-parquet_position_count <- function(positions, most) {
-    .Call(.cuplyr_native$`_cuplyr_parquet_position_count`, positions, most)
-}
-
-parquet_position_ranges <- function(positions, total, most_unsorted) {
-    .Call(.cuplyr_native$`_cuplyr_parquet_position_ranges`, positions, total, most_unsorted)
+parquet_position_ranges <- function(positions, most_apart, most_unsorted) {
+    .Call(.cuplyr_native$`_cuplyr_parquet_position_ranges`, positions, most_apart, most_unsorted)
 }
 
 gpu_slice_ranges <- function(xptr, positions, from, to) {

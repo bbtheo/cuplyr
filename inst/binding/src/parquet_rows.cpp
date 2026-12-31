@@ -53,8 +53,9 @@ WantedRows::WantedRows(SEXP x) {
     const size_t n = size_t(Rf_xlength(from)), n_files = size_t(Rf_xlength(nrow));
     if (size_t(Rf_xlength(to)) != n || n_files == 0) Rcpp::stop("parquet rows: `from` and `to` differ in length");
     ranges.reserve(n);
+    const double *const a = REAL(from), *const b = REAL(to);
     for (size_t i = 0; i < n; ++i) {
-        const Range r{int64_t(REAL(from)[i]), int64_t(REAL(to)[i])};
+        const Range r{int64_t(a[i]), int64_t(b[i])};
         if (r.from < (i ? ranges.back().to : 0) || r.to <= r.from) Rcpp::stop("parquet rows: ranges out of order");
         ranges.push_back(r);
         count += r.to - r.from;
@@ -149,19 +150,19 @@ struct PageCost { double each, mb; };
 PageCost page_cost(const FooterChunk& c) {
     switch (Compression(c.codec)) {
     // (what doesn't get smaller is copied)
-    case Compression::SNAPPY: return {0, 0.1 + 0.4 * std::clamp(10 * (1 - double(c.len) / double(c.unc)), 0.0, 1.0)};
-    case Compression::GZIP: return {0.0007, 2.8};
-    case Compression::ZSTD: return {0.001, 0.8};
+    case Compression::SNAPPY: return {0, 0.05 + 0.35 * std::clamp(10 * (1 - double(c.len) / double(c.unc)), 0.0, 1.0)};
+    case Compression::GZIP: return {0.0007, 2.5};
+    case Compression::ZSTD: return {0.001, 0.65};
     default: return {0, 0.05};
     }
 }
 // The rest: a chunk; a page header, and an MB read, from memory or from a disk; a row of a page that is read (its level; its
 // index or its length too), a range of them, and a row that is made.
 constexpr double kChunkMs = 0.0025, kHeaderMs = 0.001, kColdHeaderMs = 0.1, kReadMB = 0.1, kColdMB = 0.25;
-constexpr double kRowMs = 0.9e-6, kCodedRowMs = 2.5e-6, kRangeMs = 3e-5, kMadeMs = 1.5e-6, kMadeTextMs = 5e-6;
+constexpr double kRowMs = 0.6e-6, kCodedRowMs = 1.6e-6, kRangeMs = 1.5e-5, kMadeMs = 1.5e-6, kMadeTextMs = 5e-6;
 // All of it: at least this; what another thread adds to the first (on a slower core, as many computers have them); the
 // upload, by MB; a level of a factor, to be looked up by its text.
-constexpr double kPagesMs = 0.35, kHelper = 0.7, kSendMB = 0.15, kLevelMs = 1.65e-4;
+constexpr double kPagesMs = 0.4, kHelper = 0.85, kSendMB = 0.15, kLevelMs = 1.45e-4;
 
 double page_ms(const FooterChunk& chunk, const Column& c, double bytes, double rows) {
     const PageCost cost = page_cost(chunk);
@@ -175,17 +176,12 @@ void estimate(Task& t, bool cold) {
     const double pages = std::max(1.0, t.pages), rows = std::max(1.0, double(t.group->rows) / pages);
     const auto& ranges = t.group->ranges;
     double hit = 0, last = -1;
-    if (double(ranges.size()) <= pages) {
-        for (const Range& r : ranges) {
-            const double a = std::max(std::floor(double(r.from) / rows), last + 1), b = std::floor(double(r.to - 1) / rows);
-            if (b >= a) hit += b - a + 1, last = b;
-        }
-    } else {
-        for (double p = 0; p < pages; ++p) {
-            const auto r = std::partition_point(ranges.begin(), ranges.end(), [&](const Range& x) { return double(x.to) <= p * rows; });
-            if (r == ranges.end()) break;
-            if (double(r->from) < (p + 1) * rows) ++hit, last = p;
-        }
+    for (auto r = ranges.begin(); r != ranges.end();) {
+        const double from = std::max(std::floor(double(r->from) / rows), last + 1);
+        last = std::max(std::floor(double(r->to - 1) / rows), from);
+        hit += last - from + 1;
+        // (those that end in this page add none: there may be thousands of them)
+        r = std::partition_point(r, ranges.end(), [end = (last + 1) * rows](const Range& x) { return double(x.to) <= end; });
     }
     hit = std::min(hit, pages);
     const double headers = (cold ? kColdHeaderMs : kHeaderMs) * (last + 1), mb = (cold ? kColdMB : kReadMB) * double(c.len) / 1e6;
@@ -197,21 +193,28 @@ void estimate(Task& t, bool cold) {
 }
 
 // What the read of the same row groups takes, rather less than more: a base; the chunks of the footers, and of those row
-// groups; columns; files; the largest page, which one thread of the GPU decompresses; an MB; a level of a factor. The host's
-// time doesn't differ much from one computer to the next, and a slower GPU than the one this was fitted on (an RTX 5070)
-// makes it too little, so that row groups are read where the pages were a bit faster.
+// groups; columns; files; an MB; the largest page, which one thread of the GPU decompresses unless the host does; the largest
+// dictionary of text and the most indices into one in a page, which one thread goes through; a level of a factor. The host's time doesn't differ
+// much from one computer to the next, and a slower GPU than the one this was fitted on (an RTX 5070) makes it too little, so
+// that row groups are read where the pages were a bit faster.
 double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, size_t footer_chunks, double levels, bool cold) {
     double ms = 1.2 + 0.0005 * double(footer_chunks + tasks.size()) + 0.006 * double(n_cols) + 0.02 * double(n_files) + 1.2e-4 * levels;
-    double largest = 0;
+    double largest = 0, walk = 0;
     for (const Task& t : tasks) {
-        const auto codec = Compression(t.chunk->codec);
-        const double mb = double(t.chunk->unc) / 1e6;
-        const bool packed = codec != Compression::UNCOMPRESSED;
-        if (packed) largest = std::max(largest, mb);
-        ms += mb * (codec == Compression::GZIP ? 0.9 : codec == Compression::ZSTD ? 0.22 : packed ? 0.2 : 0.14);
-        if (cold) ms += 0.1 * double(t.chunk->len) / 1e6;  // (the disk works beside it)
+        const FooterChunk& c = *t.chunk;
+        const auto codec = Compression(c.codec);
+        const double mb = double(c.unc) / 1e6;
+        if (t.pages > 0) {  // (else they may be small)
+            if (codec != Compression::UNCOMPRESSED) largest = std::max(largest, mb / t.pages);
+            if (t.column->kind.physical == rows::kBytes && c.data_at > c.at) {
+                const double dict = mb * double(c.data_at - c.at) / double(c.len);
+                walk = std::max(walk, std::min(2.5, 5 * dict) + 1.6e-5 * double(c.values) / t.pages);  // (a large one the host may rewrite)
+            }
+        }
+        ms += mb * (codec == Compression::GZIP ? 0.8 : codec == Compression::ZSTD ? 0.22 : codec == Compression::SNAPPY ? 0.14 : 0.12);
+        if (cold) ms += 0.1 * double(c.len) / 1e6;  // (the disk works beside it)
     }
-    return ms + std::min(2.0, 3 * largest);
+    return ms + std::min(1.8, 1.5 * largest) + walk;
 }
 
 // ---------------------------------------------------------------- reading a chunk
@@ -506,7 +509,7 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
                 if (t->pages == 0) t->pages = std::max(1.0, data / std::max(1.0, double(pg.unc)));
             }
         }
-        work = pages_ms();
+        work = pages_ms(), room = spare();
     }
     if (!req.always && work > room) throw NotHere{};
     // (Last, and only for pages: to ask makes the disk fetch a bit of each chunk, and the read of the row groups, which asks
@@ -647,57 +650,48 @@ SEXP gpu_parquet_read_pages(SEXP paths, SEXP rows, SEXP targets, SEXP levels, SE
     return out;
 }
 
-// slice()'s positions as gpu_slice_indices() takes them (NA and 0 don't count): their number, or -1 when one is
-// negative or no whole number, or when more than `most` of them don't follow the one before: so many rows apart from each
-// other are all over the file, and it takes long to go by them.
+// The rows that slice()'s positions name, as gpu_slice_indices() takes them (NA and 0 don't count): list(count, from, to),
+// the number of positions and the rows as ranges, 0-based, `to` not included. They may lie past the last row. NULL when a
+// position is negative or no whole number; when more than `most_apart` don't follow the one before, for so many are all over
+// the file, and it takes long to go by them; and when they aren't in order and more than `most_unsorted`.
 // [[Rcpp::export(rng = false)]]
-double parquet_position_count(SEXP positions, double most) {
-    if (TYPEOF(positions) != REALSXP) return -1;
-    const double* const p = REAL(positions);
-    const R_xlen_t n = Rf_xlength(positions);
-    R_xlen_t count = 0;
-    double last = -1, apart = 0;
-    for (R_xlen_t i = 0; i < n; ++i) {
-        const double v = p[i];
-        if (v == last + 1 && last > 0) {
-            last = v, ++count;
-            continue;
-        }
-        if (std::isnan(v) || v == 0) continue;
-        if (v < 0 || std::floor(v) != v || ++apart > most) return -1;
-        last = v, ++count;
-    }
-    return double(count);
-}
-
-// The rows that such positions name in a table of `total` rows, as ranges list(from, to), 0-based, `to` not included.
-// NULL when they aren't in order and there are more than `most_unsorted` of them, which take long to sort.
-// [[Rcpp::export(rng = false)]]
-SEXP parquet_position_ranges(SEXP positions, double total, double most_unsorted) {
+SEXP parquet_position_ranges(SEXP positions, double most_apart, double most_unsorted) {
+    if (TYPEOF(positions) != REALSXP) return R_NilValue;
     std::vector<double> from, to;
+    double count = 0;
     {
         const double* const p = REAL(positions);
         const size_t n = size_t(Rf_xlength(positions));
-        const auto counts = [total](double v) { return v >= 1 && v <= total; };  // (false for NaN)
-        const auto find = [&](const double* at, const double* end) {  // false: not in order
-            from.clear(), to.clear();
-            for (; at != end; ++at) {
-                if (!counts(*at)) continue;
-                if (to.empty() || *at > to.back() + 1) from.push_back(*at - 1), to.push_back(*at);
-                else if (*at >= to.back()) to.back() = *at;
-                else return false;
+        double apart = 0, last = -1;
+        bool sorted = true;
+        for (auto* v : {&from, &to}) v->reserve(size_t(std::min(double(n), most_apart)));
+        for (size_t i = 0; i < n; ++i) {
+            const double v = p[i];
+            if (std::isnan(v) || v == 0) continue;
+            if (v < 0 || std::floor(v) != v) return R_NilValue;
+            ++count;
+            if (v == last + 1) {
+                last = to.back() = v;
+                continue;
             }
-            return true;
-        };
-        if (!find(p, p + n)) {
-            if (double(n) > most_unsorted) return R_NilValue;
+            if (++apart > most_apart) return R_NilValue;
+            sorted = sorted && v >= last;
+            if (v != last) from.push_back(v - 1), to.push_back(v);
+            last = v;
+        }
+        if (!sorted) {
+            if (count > most_unsorted) return R_NilValue;
             std::vector<double> copy;
-            std::copy_if(p, p + n, std::back_inserter(copy), counts);
+            std::copy_if(p, p + n, std::back_inserter(copy), [](double v) { return v >= 1; });
             std::sort(copy.begin(), copy.end());
-            find(copy.data(), copy.data() + copy.size());
+            from.clear(), to.clear();
+            for (const double v : copy) {
+                if (!to.empty() && v <= to.back() + 1) to.back() = v;
+                else from.push_back(v - 1), to.push_back(v);
+            }
         }
     }
-    return Rcpp::List::create(Rcpp::_["from"] = from, Rcpp::_["to"] = to);
+    return Rcpp::List::create(Rcpp::_["count"] = count, Rcpp::_["from"] = from, Rcpp::_["to"] = to);
 }
 
 // gpu_slice_indices() for a table that holds only the rows of the ranges `from` and `to` of a larger one, one after the

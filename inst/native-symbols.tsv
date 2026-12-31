@@ -88,7 +88,6 @@ _cuplyr_parquet_stats_untrusted	1
 _cuplyr_parquet_footer_layout_cpp	1
 _cuplyr_file_cached_share	1
 _cuplyr_gpu_parquet_read_pages	8
-_cuplyr_parquet_position_count	2
 _cuplyr_parquet_position_ranges	3
 _cuplyr_gpu_slice_ranges	4
 _cuplyr_roll_median_cpp	3

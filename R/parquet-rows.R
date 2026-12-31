@@ -38,7 +38,8 @@ scan_quiet_types <- setdiff(names(parquet_types),
 
 # The rows that the slice step `node` takes by position from the scan below it, or NULL when
 # it takes them any other way or the scan has to be read whole for it: list(mode, amount) for
-# "head" and "tail", list(mode, positions, count) for "index".
+# "head" and "tail", list(mode, positions, count, from, to) for "index", the last three from
+# parquet_position_ranges().
 scan_rows_wanted <- function(node) {
   mode <- .subset2(node, "mode")
   if (!identical(.subset2(node, "type"), "slice") || !mode %in% c("head", "tail", "index") ||
@@ -57,8 +58,9 @@ scan_rows_wanted <- function(node) {
   if (length(positions) > max(1000, .subset2(scan, "nrow") / 2)) {
     return(NULL)
   }
-  count <- parquet_position_count(positions, scan_rows_most_apart)
-  if (count >= 0) list(mode = mode, positions = positions, count = count)
+  unsorted <- if (identical(parquet_state$rows_route, "rule")) scan_rows_most_unsorted else Inf
+  rows <- parquet_position_ranges(positions, scan_rows_most_apart, unsorted)
+  if (!is.null(rows)) c(list(mode = mode, positions = positions), rows)
 }
 
 # The parquet scan below `node` if every step down to it keeps each row where it is, makes it
@@ -128,15 +130,21 @@ with_scan_rows <- function(node, read) {
   node
 }
 
-# The rows `want` names in a table of `total` rows: list(from, to, size), ranges as
-# parquet_position_ranges() gives them and, for "head" and "tail", the number of rows. NULL
-# when the whole table is to be read; `always` leaves that to the files alone.
+# The rows `want` names in a table of `total` rows: list(from, to, size), ranges, 0-based and
+# `to` not included, and, for "head" and "tail", the number of rows. NULL when the whole
+# table is to be read; `always` leaves that to the files alone.
 scan_rows_ranges <- function(want, total, always) {
   if (identical(want$mode, "index")) {
     if (!always && want$count > total / 2) {
       return(NULL)
     }
-    return(parquet_position_ranges(want$positions, total, if (always) Inf else scan_rows_most_unsorted))
+    from <- want$from
+    to <- want$to
+    if (length(to) > 0L && to[[length(to)]] > total) {
+      from <- from[from < total]
+      to <- pmin(to[seq_along(from)], total)
+    }
+    return(list(from = from, to = to))
   }
   # (as compute_slice_size() in ops_slice.cpp)
   n <- want$amount

@@ -427,23 +427,20 @@ bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t r
     return any;
 }
 
-// Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
-// together (with fewer, the strings are faster for many factors or many files), and every chunk with rows of
+// Should the text columns `factors` come as dictionaries? By the footers: when every chunk with rows of
 // these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of nothing but
 // nulls has no dictionary either) into strings and then makes a dictionary of those, which takes more time and
 // memory than the strings alone. A chunk that the host rewrites has no `encoding_stats` left, and counts as such.
 // Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
-bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
+bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors) {
     std::unordered_map<std::string, int> want;
     for (size_t j = 0; j < factors.size(); ++j) want.emplace(factors[j], static_cast<int>(j));
     bool any = false;
-    double rows = 0;
     for (const auto& f : md) {
         if (!f.created_by.starts_with("cudf version")) return false;
         const std::vector<int> col = column_of_element(f, want);
         for (const auto& rg : f.row_groups) {
             if (rg.num_rows == 0) continue;
-            rows += static_cast<double>(rg.num_rows);
             for (const auto& c : rg.columns) {
                 if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() || col[c.schema_idx] < 0) continue;
                 if (!dictionary_coded(c.meta_data, rg.num_rows)) return false;
@@ -451,7 +448,7 @@ bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<st
             }
         }
     }
-    return any && rows >= min_rows;
+    return any;
 }
 
 // The min() of null_int_min() for many short columns at once: they are laid end to end and
@@ -1032,7 +1029,8 @@ struct FilesRead {
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
 // that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
 // they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
-// has no dictionary there, and is faster without.
+// has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
+// (with fewer, the strings are faster for many factors or many files), also when some of their row groups are read.
 //
 // With `want` only the row groups that hold its rows are read. The others are taken out of each new parse of the
 // footers, before anything looks at them, so the numbers of the groups in `host.several` stay what they are when the
@@ -1065,6 +1063,8 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 footers = cudf::io::read_parquet_footers(parse);
             }
             cuplyr::parquet_counts().libcudf_footer.fetch_add(host.paths.size(), std::memory_order_relaxed);
+            double n_rows = 0;
+            for (const FileMetaData& f : footers) n_rows += static_cast<double>(f.num_rows);
             FilesRead out;
             if (want && !(out.by_group = cuplyr::keep_row_groups(footers, *want, out.kept))) {
                 by_group(false);
@@ -1079,7 +1079,7 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 throw HostPagesError{"", "", false};
             }
             auto how = options;
-            if (!factors.empty() && want_dictionaries(footers, factors, dictionary_rows)) cuplyr::parquet_output_dictionaries(how);
+            if (!factors.empty() && n_rows >= dictionary_rows && want_dictionaries(footers, factors)) cuplyr::parquet_output_dictionaries(how);
             out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), how);
             out.host = cuplyr::parquet_host_done(plan);
             return out;

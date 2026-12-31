@@ -1148,26 +1148,15 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
-// parquet_position_count
-double parquet_position_count(SEXP positions, double most);
-RcppExport SEXP _cuplyr_parquet_position_count(SEXP positionsSEXP, SEXP mostSEXP) {
-BEGIN_RCPP
-    Rcpp::RObject rcpp_result_gen;
-    Rcpp::traits::input_parameter< SEXP >::type positions(positionsSEXP);
-    Rcpp::traits::input_parameter< double >::type most(mostSEXP);
-    rcpp_result_gen = Rcpp::wrap(parquet_position_count(positions, most));
-    return rcpp_result_gen;
-END_RCPP
-}
 // parquet_position_ranges
-SEXP parquet_position_ranges(SEXP positions, double total, double most_unsorted);
-RcppExport SEXP _cuplyr_parquet_position_ranges(SEXP positionsSEXP, SEXP totalSEXP, SEXP most_unsortedSEXP) {
+SEXP parquet_position_ranges(SEXP positions, double most_apart, double most_unsorted);
+RcppExport SEXP _cuplyr_parquet_position_ranges(SEXP positionsSEXP, SEXP most_apartSEXP, SEXP most_unsortedSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::traits::input_parameter< SEXP >::type positions(positionsSEXP);
-    Rcpp::traits::input_parameter< double >::type total(totalSEXP);
+    Rcpp::traits::input_parameter< double >::type most_apart(most_apartSEXP);
     Rcpp::traits::input_parameter< double >::type most_unsorted(most_unsortedSEXP);
-    rcpp_result_gen = Rcpp::wrap(parquet_position_ranges(positions, total, most_unsorted));
+    rcpp_result_gen = Rcpp::wrap(parquet_position_ranges(positions, most_apart, most_unsorted));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1584,7 +1573,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_parquet_footer_layout_cpp", (DL_FUNC) &_cuplyr_parquet_footer_layout_cpp, 1},
     {"_cuplyr_file_cached_share", (DL_FUNC) &_cuplyr_file_cached_share, 1},
     {"_cuplyr_gpu_parquet_read_pages", (DL_FUNC) &_cuplyr_gpu_parquet_read_pages, 8},
-    {"_cuplyr_parquet_position_count", (DL_FUNC) &_cuplyr_parquet_position_count, 2},
     {"_cuplyr_parquet_position_ranges", (DL_FUNC) &_cuplyr_parquet_position_ranges, 3},
     {"_cuplyr_gpu_slice_ranges", (DL_FUNC) &_cuplyr_gpu_slice_ranges, 4},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},

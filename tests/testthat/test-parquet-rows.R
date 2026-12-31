@@ -323,3 +323,195 @@ test_that("many positions, in order or not, give their rows", {
   expect_match(shown(slice(g, sets[[1]])), "rows needed: 3,000 by position", fixed = TRUE)
   expect_no_match(shown(slice(g, sets[[2]])), "rows needed")
 })
+
+# A query's result, or the class of its error.
+pw_try <- function(query, route) {
+  old <- parquet_rows_route(route)
+  on.exit(parquet_rows_route(old))
+  tryCatch(as.data.frame(collect(query())), error = function(e) class(e)[[1L]])
+}
+
+pw_mixed <- function(n) {
+  set.seed(412)
+  d <- data.frame(id = seq_len(n), k = sample.int(50L, n, TRUE), x = round(rnorm(n), 3), s = sprintf("t%d", seq_len(n)),
+                  g = sample(c("a", "bb", NA), n, TRUE), day = as.Date("2020-01-01") + seq_len(n) %/% 9L, b = seq_len(n) %% 3L == 0L)
+  d$x[c(1, n)] <- NA
+  d$k[seq(5, n, 11)] <- NA
+  d$f <- factor(d$g, levels = c("bb", "a"))
+  d
+}
+
+test_that("such a table joins, binds and is used twice like any other", {
+  skip_if_no_gpu()
+  d <- tibble::as_tibble(pw_mixed(6000L))
+  y <- tibble::tibble(k = 1:50, w = k * 2)
+  f <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(d), f, row_group_size = 1000)
+  g <- read_parquet_gpu(f, lazy = TRUE)
+  gy <- tbl_gpu(y)
+  together <- function(x) if (is_tbl_gpu(x)) collapse(x) else x
+  queries <- list(
+    # the whole scan beside some rows of it, and two parts of it
+    left = function(a, y) inner_join(head(a, 40), a, by = "id"),
+    right = function(a, y) left_join(select(a, id, x), select(tail(a, 30), id, s), by = "id") |> tail(50),
+    both = function(a, y) left_join(head(a, 40), select(slice(a, 20:60), id, k2 = k), by = "id"),
+    twice = function(a, y) {
+      h <- head(a, 1500)
+      inner_join(h, select(h, id, z = x), by = "id") |> tail(3)
+    },
+    other = function(a, y) inner_join(slice(a, c(5000, 3, 900)), y, by = "k"),
+    semi = function(a, y) semi_join(a, head(a, 5), by = "k") |> head(9),
+    anti = function(a, y) anti_join(tail(a, 20), slice(a, c(5990, 5999)), by = "id"),
+    bind = function(a, y) bind_rows(head(a, 3), tail(a, 2), slice(a, 3000)),
+    union = function(a, y) union_all(select(head(a, 3), id), select(tail(a, 3), id)),
+    collapse = function(a, y) a |> mutate(z = x * 2) |> together() |> head(4),
+    collapsed = function(a, y) a |> together() |> select(id, s) |> together() |> tail(1001),
+    position = function(a, y) a |> select(3, 1) |> slice(c(7, 7, 2)),
+    swapped = function(a, y) a |> select(v = id, everything()) |> rename(id = s) |> slice(c(5999, 1)),
+    relocated = function(a, y) a |> relocate(s, b) |> tail(3),
+    constant = function(a, y) a |> mutate(one = 1L) |> select(one) |> head(3),
+    chain = function(a, y) a |> tail(3000) |> slice(c(1, 3000)) |> head(1),
+    grouped = function(a, y) a |> slice(c(1, 2000:2010)) |> group_by(b) |> summarise(n = n(), top = max(id))
+  )
+  for (name in names(queries)) {
+    want <- as.data.frame(queries[[name]](d, y))
+    for (route in c("rule", "file", "pages", "groups")) {
+      expect_identical(pw_try(function() queries[[name]](g, gy), route), want, info = paste(name, route))
+    }
+  }
+})
+
+test_that("rows spread over a file are the same by every route", {
+  skip_if_no_gpu()
+  n <- 24000L
+  d <- pw_mixed(n)
+  own <- withr::local_tempfile(pattern = c("a", "b"), fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(d[1:15000, ]), own[1], compression = "snappy", row_group_size = 7000)
+  write_parquet_gpu(tbl_gpu(d[15001:n, ]), own[2], compression = "zstd", row_group_size = 7000)
+  spread <- function(m, n) round(seq(1, n, length.out = m))
+  set.seed(5)
+  sets <- list(spread(5, n), spread(50, n), spread(500, n), spread(5000, n), sort(sample.int(n, 700)),
+               c(outer(0:9, seq(1, n, 1700), `+`)), rev(spread(300, n)), rep(spread(40, n), each = 2))
+  for (rows in sets) {
+    want <- `rownames<-`(d[rows, ], NULL)
+    for (route in c("rule", "file", "groups", "pages")) {
+      got <- pw_run(own, function(x) slice(x, rows), route)
+      expect_identical(got$data, want, info = paste(length(rows), route))
+      if (route != "rule") expect_identical(got$route, route, info = length(rows))
+      if (route == "pages") expect_identical(got$rows_read, as.numeric(length(unique(rows))), info = length(rows))
+    }
+  }
+})
+
+test_that("rows spread over a file of large pages come from pages", {
+  skip_if_no_gpu()
+  skip_if_not_installed("duckdb")
+  # (the choice goes by the footer alone: no time is measured)
+  n <- 500000
+  f <- withr::local_tempfile(fileext = ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, paste0(
+    "COPY (SELECT i, (hash(i) % 1000000)::INTEGER AS k, (hash(i + 1) % 1000000) / 7.0 AS x, 'g' || (hash(i + 2) % 500) AS g ",
+    "FROM range(1, 500001) r(i)) TO '", f, "' (FORMAT parquet, CODEC 'zstd')"))
+  for (m in c(5, 50, 500)) {
+    rows <- round(seq(1, n, length.out = m))
+    whole <- pw_run(f, function(x) slice(x, rows), "file")$data
+    expect_identical(as.numeric(as.character(whole$i)), rows)
+    got <- pw_run(f, function(x) slice(x, rows))
+    expect_identical(got$data, whole, info = m)
+    expect_identical(got$route, "pages", info = m)
+  }
+})
+
+test_that("a page index that doesn't fit is the whole read's error, or the rows are right", {
+  skip_if_no_gpu()
+  files <- list.files(pq_fixture(""), "^page_index_", full.names = TRUE)
+  expect_gt(length(files), 5L)
+  refused <- 0L
+  # (they hold the same rows)
+  sound <- tibble::as_tibble(pw_run(pq_fixture("page_index_full.parquet"), identity, "file")$data)
+  for (f in files) {
+    g <- read_parquet_gpu(f, lazy = TRUE)
+    whole <- pw_try(function() g, "file")
+    if (is.character(whole)) {
+      expect_identical(whole, "cuplyr_error_parquet_invalid", info = basename(f))
+      refused <- refused + 1L
+    }
+    for (query in list(function(x) head(x, 2), function(x) tail(x, 2), function(x) slice(x, c(700, 20000)))) {
+      for (route in c("rule", "pages", "groups")) {
+        got <- pw_try(function() query(g), route)
+        expect_identical(got, if (is.character(got)) whole else as.data.frame(query(sound)), info = paste(basename(f), route))
+      }
+    }
+  }
+  expect_gt(refused, 2L)
+})
+
+test_that("a file replaced between the check and the read gives its new rows, or an error", {
+  skip_if_no_gpu()
+  dir <- withr::local_tempdir()
+  f <- file.path(dir, "f.parquet")
+  new <- file.path(dir, "new.parquet")
+  put <- function(x, to) write_parquet_gpu(tbl_gpu(x), to, row_group_size = 1000)
+  base <- tibble::tibble(a = 1:3000, s = sprintf("o%d", a))
+  others <- list(
+    values = tibble::tibble(a = 10001:13000, s = sprintf("n%d", a)), longer = tibble::tibble(a = 20001:24500, s = sprintf("l%d", a)),
+    shorter = tibble::tibble(a = 30001:30010, s = sprintf("s%d", a)), types = tibble::tibble(a = 1:3000 + 0.5, s = 1:3000), gone = NULL
+  )
+  queries <- list(function(x) head(x, 2), function(x) tail(x, 2), function(x) slice(x, c(2, 1500)))
+  asked <- scan_rows_request
+  for (kind in names(others)) {
+    if (!is.null(others[[kind]])) put(others[[kind]], new)
+    for (route in c("rule", "pages", "groups")) {
+      for (query in queries) {
+        put(base, f)
+        g <- read_parquet_gpu(f, lazy = TRUE)
+        swapped <- FALSE
+        got <- with_mocked_bindings(
+          pw_try(function() query(g), route),
+          scan_rows_request = function(read, nrow) {
+            out <- asked(read, nrow)
+            if (kind == "gone") unlink(f) else file.copy(new, f, overwrite = TRUE)
+            swapped <<- TRUE
+            out
+          }
+        )
+        expect_true(swapped)
+        if (kind %in% c("types", "gone")) expect_identical(got, "cuplyr_error_parquet_invalid", info = paste(kind, route))
+        else expect_identical(got, as.data.frame(query(others[[kind]])), info = paste(kind, route))
+      }
+    }
+  }
+})
+
+test_that("positions become ranges", {
+  ranges <- function(x, apart = 5000, unsorted = 2000) parquet_position_ranges(as.double(x), apart, unsorted)
+  expect_identical(ranges(c(1, 2, 3, 7, 9, 10)), list(count = 6, from = c(0, 6, 8), to = c(3, 7, 10)))
+  expect_identical(ranges(c(NA, 0, 4, 4, 5, NaN, 6)), list(count = 4, from = 3, to = 6))
+  expect_identical(ranges(c(9, 2, 1, 2, 10)), list(count = 5, from = c(0, 8), to = c(2, 10)))
+  expect_identical(ranges(numeric()), list(count = 0, from = numeric(), to = numeric()))
+  expect_null(ranges(c(1, -2)))
+  expect_null(ranges(1.5))
+  expect_null(parquet_position_ranges("a", 10, 10))
+  # too many apart from each other, too many out of order
+  expect_null(ranges(seq(1, 21, 2), apart = 10))
+  expect_length(ranges(seq(1, 19, 2), apart = 10)$from, 10)
+  expect_null(ranges(3:1, unsorted = 2))
+  expect_identical(ranges(1:9, apart = 1), list(count = 9, from = 0, to = 9))
+})
+
+test_that("factors of some row groups come as they do for the whole file", {
+  skip_if_no_gpu()
+  d <- data.frame(id = 1:9000, f = factor(rep(c("u", "v", "w"), 3000), levels = c("w", "v", "u")))
+  f <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(d), f, row_group_size = 1000)
+  old <- parquet_dictionary_rows(9000)
+  withr::defer(parquet_dictionary_rows(old))
+  invisible(pw_run(f, identity, "file"))
+  whole <- parquet_last_read()$dictionaries
+  got <- pw_run(f, function(x) head(x, 2500), "groups")
+  expect_identical(got$data, d[1:2500, ])
+  expect_identical(got$rows_read, 3000)
+  expect_identical(parquet_last_read()$dictionaries, whole)
+})

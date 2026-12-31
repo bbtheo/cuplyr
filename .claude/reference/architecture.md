@@ -1023,6 +1023,8 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     `parquet_rows_route("pages")` against `("groups")`. Where a footer doesn't say how many pages a chunk has, that
     is taken for one, and only if that speaks against pages is a header read per column. Work is counted while
     pages are read, by the sizes their headers say: past what the row groups would take, the read stops and goes there.
+    The time of the row groups has a term for the largest page and one for the dictionary indices of a text page, which
+    the GPU walks on one thread; both only where the footer says how many pages there are.
     Whether a file is cold is asked last (`cold()` makes the kernel fetch bytes, and the host plan would take the
     chunks for being there); if it goes to the row groups after that, the disk is asked for all of them.
   - `parquet_last_read()$route` is "file", "groups" or "pages", `$rows_read` the rows that came to the GPU.
@@ -1034,7 +1036,8 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *When*: libcudf's option holds for every flat text column, and with a filter or a row limit (a preview) it
     makes the strings first and then a dictionary of them. So `gpu_parquet_read()` offers the factors only without
     other text, a pushed condition or a limit, and `want_dictionaries()` decides from the footers, at each parse in
-    `read_files()`. The files need 1,000,000 rows together (`parquet_dictionary_rows()`), and every chunk with
+    `read_files()`. The files need 1,000,000 rows together (`parquet_dictionary_rows()`; whole
+    files, also when only some row groups are read), and every chunk with
     rows of every factor has to be dictionary coded in version 1 data pages by its `encoding_stats`, with as
     many values as its row group has rows. Otherwise the whole read stays on strings. A chunk of nothing but
     nulls has no dictionary, so one row group in which a factor is all `NA` is enough.
