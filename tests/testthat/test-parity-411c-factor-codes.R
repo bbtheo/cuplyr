@@ -14,7 +14,7 @@
 #   the pages are of version 2, and a damaged one of those can cost the session its GPU,
 # - text that the host threads rewrite because that is faster (#411, item 4): it has no dictionary then, and
 #   if one column's text is rewritten, the whole read is one of strings,
-# - fewer rows than parquet_dictionary_rows(), 1,000,000 by default: with many factors, many levels or many
+# - fewer rows than parquet_dictionary_rows(), 1,000,000 by default: with many factors or many
 #   files the strings are faster there, or
 # - libcudf 26.02, which has no such option.
 #
