@@ -545,6 +545,7 @@ test_that("a file replaced between the check and the read gives its new rows, or
 })
 
 test_that("positions become ranges", {
+  skip_if_no_gpu()
   ranges <- function(x, apart = 5000, unsorted = 2000) parquet_position_ranges(as.double(x), apart, unsorted)
   expect_identical(ranges(c(1, 2, 3, 7, 9, 10)), list(count = 6, from = c(0, 6, 8), to = c(3, 7, 10)))
   expect_identical(ranges(c(NA, 0, 4, 4, 5, NaN, 6)), list(count = 4, from = 3, to = 6))
