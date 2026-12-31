@@ -427,10 +427,10 @@ bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t r
 }
 
 // Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
-// together (with fewer, the strings are faster for many factors, many levels or many files), and every chunk
-// with rows of these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of
-// nothing but nulls has no dictionary either) into strings and then makes a dictionary of those, which takes
-// more time and memory than the strings alone.
+// together (with fewer, the strings are faster for many factors or many files), and every chunk with rows of
+// these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of nothing but
+// nulls has no dictionary either) into strings and then makes a dictionary of those, which takes more time and
+// memory than the strings alone. A chunk that the host rewrites has no `encoding_stats` left, and counts as such.
 // Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
 bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
     std::unordered_map<std::string, int> want;
@@ -1028,7 +1028,8 @@ struct FilesRead {
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
 // that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
-// they do if want_dictionaries() says so of the footers just parsed.
+// they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
+// has no dictionary there, and is faster without.
 FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::HostRequest host,
                      const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad,
                      const std::vector<std::string>& factors, double dictionary_rows) {
@@ -1051,15 +1052,14 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
             check_page_index(footers, host.paths, expect);
             FilesRead out;
             out.no_int_min = int_min_ruled_out(footers, expect, stats_bad);
-            auto how = options;
-            host.codes = !factors.empty() && want_dictionaries(footers, factors, dictionary_rows) &&
-                         cuplyr::parquet_output_dictionaries(how);
             try {
                 plan = cuplyr::parquet_host_plan(host, sources, footers);
             } catch (const std::exception&) {  // (no memory)
                 if (host.use == HostUse::Alone) throw;
                 throw HostPagesError{"", "", false};
             }
+            auto how = options;
+            if (!factors.empty() && want_dictionaries(footers, factors, dictionary_rows)) cuplyr::parquet_output_dictionaries(how);
             out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), how);
             out.host = cuplyr::parquet_host_done(plan);
             return out;

@@ -1087,10 +1087,9 @@ constexpr double kLeastDict = 48 << 10;  // a dictionary of fewer bytes isn't lo
 
 // What the footer says of a chunk's pages. It gives the dictionary page's place, and usually how many data pages there
 // are, which are about equally large. Where it leaves something open (that count, in files of older writers, or how
-// long the strings of a dictionary are) this is what speaks most for the host: one page, and strings of one byte, whose
-// long walk it can save by rewriting; without `rewrite` the walk is the GPU's in any case, and the shortest, over one
-// string, speaks most for the host. A chunk under 64 KB isn't worth asking.
-Shape shape_of(const Candidate& k, bool rewrite) {
+// long the strings of a dictionary are) this is what speaks most for the host: one page, and strings of one byte. A
+// chunk under 64 KB isn't worth asking.
+Shape shape_of(const Candidate& k) {
     using cudf::io::parquet::Encoding;
     const auto& m = k.chunk->meta_data;
     const double unc = double(m.total_uncompressed_size);
@@ -1112,7 +1111,7 @@ Shape shape_of(const Candidate& k, bool rewrite) {
     }
     s.data = (unc - s.dict) / pages, s.pages = pages;
     s.ask_dict = k.text && s.dict >= kLeastDict;
-    s.string = s.ask_dict ? (rewrite ? 5 : s.dict) : unc / double(m.num_values);
+    s.string = s.ask_dict ? 5 : unc / double(m.num_values);
     return s;
 }
 
@@ -1173,9 +1172,8 @@ void text_cost(Candidate& k, int threads) {
 // returns their number. A few large pages go to the host, many small ones stay on the GPU, and a file whose chunks are
 // all cheap to decompress skips the GPU's decompression altogether: the chunks are sorted by their largest page, and
 // the host takes as many from the top as make the two parts together cheapest. The same goes for the pages of text that
-// take the GPU long after that: the chunks with the longest are rewritten, for a few choices of what is long. Not
-// without `rewrite`: then the walk only counts as time that the host can't save.
-size_t choose(std::span<Candidate> c, int threads, bool rewrite) {
+// take the GPU long after that: the chunks with the longest are rewritten, for a few choices of what is long.
+size_t choose(std::span<Candidate> c, int threads) {
     double gpu_bytes = 0, fixed = 0, longest = 0;
     for (auto& k : c) {
         const auto& m = k.chunk->meta_data;
@@ -1211,7 +1209,7 @@ size_t choose(std::span<Candidate> c, int threads, bool rewrite) {
     double none = longest + gpu_bytes;
     if (!c.empty() && c[0].page_ms > 0) none += fixed + c[0].page_ms;
     Choice best = cheapest(longest);
-    for (double walk = longest / 1.4; rewrite && longest >= 1 && walk > 0.2; walk = walk / 1.4) {
+    for (double walk = longest / 1.4; longest >= 1 && walk > 0.2; walk = walk / 1.4) {
         const Choice k = cheapest(walk);
         if (k.ms < best.ms) best = k;
     }
@@ -1224,13 +1222,13 @@ size_t choose(std::span<Candidate> c, int threads, bool rewrite) {
 }
 
 // The same from the footers, and from page headers if the footers leave it open.
-size_t pick_faster(std::span<Candidate> c, const std::vector<File>& files, int threads, bool rewrite) {
+size_t pick_faster(std::span<Candidate> c, const std::vector<File>& files, int threads) {
     bool open = false;
-    for (Candidate& k : c) k.shape = shape_of(k, rewrite), open = open || k.shape.ask_data || k.shape.ask_dict;
-    const size_t take = choose(c, threads, rewrite);
+    for (Candidate& k : c) k.shape = shape_of(k), open = open || k.shape.ask_data || k.shape.ask_dict;
+    const size_t take = choose(c, threads);
     if (take == 0 || !open) return take;
     ask_headers(c, files);
-    return choose(c, threads, rewrite);
+    return choose(c, threads);
 }
 
 // Can a row of a row group meet every pushed condition, by the statistics in the footer? By libcudf's own
@@ -1310,7 +1308,7 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
                     return f.op == "EQUAL" && f.column == m.path_in_schema[0]; });
                 Candidate c{{i, g, k}, &cc};
                 if (req.use == HostUse::Rule || req.use == HostUse::Rewrite) see_text(c, metas[i]);
-                if (!(can_decode(m.codec) || (c.text && !req.codes && m.codec == Compression::UNCOMPRESSED)) || !placed(m, work->files[i].size)) continue;
+                if (!(can_decode(m.codec) || (c.text && m.codec == Compression::UNCOMPRESSED)) || !placed(m, work->files[i].size)) continue;
                 (several.count(c.id) ? taken : read ? rest : out).push_back(c);
             }
         }
@@ -1360,10 +1358,10 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     size_t take = 0;
     if (req.use == HostUse::All || req.use == HostUse::Rewrite) {
         take = offered;
-        for (Candidate& k : rest) k.rewrite = k.text && !req.codes && req.use == HostUse::Rewrite;
+        for (Candidate& k : rest) k.rewrite = k.text && req.use == HostUse::Rewrite;
     } else if (req.use == HostUse::Rule) {
         try {
-            take = pick_faster(std::span(rest).first(offered), work->files, threads, !req.codes);
+            take = pick_faster(std::span(rest).first(offered), work->files, threads);
         } catch (const PageError& e) {
             throw HostPagesError{"", e.why, false};
         }

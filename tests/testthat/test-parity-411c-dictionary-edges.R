@@ -184,21 +184,40 @@ test_that("#411: levels that change after a lazy open are the same error", {
   expect_identical(fe_read(path)$data, as.list(d))
 })
 
-test_that("#411: for factors that come as dictionaries the host rule asks how long the strings are", {
+test_that("#411: text that the host doesn't rewrite after all comes as dictionaries", {
   skip_if_no_gpu()
-  skip_if_not(fe_new(), "libcudf has no dictionary output")
   fe_always()
   withr::local_options(cuplyr.parquet_host_threads = 4)
-  # 50,000 strings: if they had one byte each, the walk over them would take so long that the host seemed not to
-  # matter. The footer doesn't say how long they are, a page header of each column does
-  lv <- sprintf("level%05d", 1:50000)
-  d <- as.data.frame(lapply(c(a = 7L, b = 11L, c = 13L), function(k) {
-    structure(as.integer((seq_len(400000) * k * 7919) %% 50000) + 1L, levels = lv, class = "factor")
-  }))
+  old <- parquet_host_pages("rewrite")
+  on.exit(parquet_host_pages(old), add = TRUE)
+  # a few bytes that stand for 100 MB of text: the rewriting is given up, and the file's dictionary stays
+  n <- 300000L
+  long <- factor(rep_len(c("a", "b", NA), n), labels = paste0(strrep("long", 125), 1:2))
+  short <- factor(rep_len(c("x", NA, "y"), n))
+  path <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(data.frame(long = long, short = short)), path)
+  expect_identical(fe_read(path, columns = "long"), list(data = list(long = long), dictionaries = as.integer(fe_new())))
+  expect_identical(parquet_last_read()$host_text, 0L)
+  # one column that is rewritten is enough for strings
+  expect_identical(fe_read(path), list(data = list(long = long, short = short), dictionaries = 0L))
+  expect_identical(parquet_last_read()$host_text, 1L)
+})
+
+test_that("#411: a read that starts again without the host decides anew", {
+  skip_if_no_gpu()
+  fe_always()
+  withr::local_options(cuplyr.parquet_host_threads = 4)
+  old <- parquet_host_pages("rewrite")
+  on.exit(parquet_host_pages(old), add = TRUE)
+  on.exit(gpu_oom_inject(0L), add = TRUE)
+  d <- data.frame(f = factor(rep_len(c("b", NA, "a"), 30000L), levels = c("a", "b")))
   path <- withr::local_tempfile(fileext = ".parquet")
   write_parquet_gpu(tbl_gpu(d), path)
-  invisible(parquet_footer_counts(reset = TRUE))
-  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = 3L))
-  expect_identical(parquet_footer_counts()[["rule_header"]], 3)
+  expect_identical(fe_read(path), list(data = as.list(d), dictionaries = 0L))
+  # an allocation that fails while the host has text to rewrite
+  gpu_oom_inject(1L)
+  got <- fe_read(path)
+  gpu_oom_inject(0L)
+  expect_identical(got, list(data = as.list(d), dictionaries = as.integer(fe_new())))
   expect_identical(parquet_last_read()$host_text, 0L)
 })

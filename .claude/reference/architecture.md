@@ -950,8 +950,8 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     with `parquet_host_pages("all")` and `("rewrite")` against the option at 0; a wrong choice for the host
     is the worse mistake. The footers come first (`shape_of()`): what they leave open (the number of pages, in
     files of DuckDB and older writers; how long a dictionary's strings are) is taken as what speaks most for the
-    host (short strings if it may rewrite the chunk, long ones if not), and only if that gives the host anything
-    are page headers read, one or two per column and not per chunk, all asked of the disk at once (`ask_headers()`).
+    host, and only if that gives the host anything are page headers read, one or two per column and not per
+    chunk, all asked of the disk at once (`ask_headers()`).
   - *Filters* (`may_match()`): a row group that the pushed conditions rule out by its statistics is left to
     libcudf, which won't ask for it: it doesn't count in the rule, no header of it is read and the disk isn't
     asked for it. That is a guess at what libcudf's own statistics filter does; a wrong one costs time, never a row.
@@ -1009,20 +1009,20 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     rows of every factor has to be dictionary coded in version 1 data pages by its `encoding_stats`, with as
     many values as its row group has rows. Otherwise the whole read stays on strings. A chunk of nothing but
     nulls has no dictionary, so one row group in which a factor is all `NA` is enough.
-  - *Why 1,000,000 rows*: with fewer, one to three factors of few levels gain about 0.3 ms, but others lose: 30 or
-    more factors, or ten over 50 files, are slower up to about 350,000 rows (100 at 100,000 rows by 21 %), and
-    20,000 to 50,000 levels by as much as 38 %, where the host would rewrite them (`$host_text` above 0 by way
-    of strings). At 1,000,000 rows dictionaries take the same time or less for up to 100 factors, 50,000 levels,
-    200 files and 200 row groups. The exception is again what the host would rewrite: one factor of 60,000 to
-    100,000 levels, alone or beside small ones, takes 2 to 7 ms longer (100,000: 23 ms instead of 16); two or
-    three of them don't.
+  - *Why 1,000,000 rows*: with fewer, one to three factors of few levels gain about 0.3 ms, but 30 or more
+    factors, or ten over 50 files, are slower up to about 350,000 rows (100 at 100,000 rows by 21 %). At 1,000,000
+    rows dictionaries take the same time or less for up to 100 factors, 50,000 levels, 200 files and 200 row groups.
   - *Whose files*: only those whose `created_by` begins with "cudf version". libcudf doesn't compare the number of
     values of a version 2 data page with its number of rows, and with several row groups follows the index
     of a row that no value was written for: one damaged byte loses the GPU, where the strings mostly give an error.
     So version 2 pages have to be told apart, and arrow's footers call them version 1. Arrow writes no
     levels of its own but keeps cuplyr's when it writes such a file anew.
-  - *The host* (`HostRequest::codes`): such chunks may be decompressed there but are never rewritten, since that
-    takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it.
+  - *The host* decides first, as for any other text. A chunk that it rewrites loses its dictionary and its
+    `encoding_stats`, so `want_dictionaries()`, which looks at the footers after `parquet_host_plan()`, leaves
+    the whole read on strings. That is the faster way: one factor of 60,000 to 100,000 levels and 1,000,000 rows
+    took 2 to 7 ms longer as a dictionary. A chunk that is only decompressed, or that `rewrite()` declines, keeps
+    its dictionary. Each pass of `read_files()` decides anew: one without the host can have dictionaries where
+    the first had strings.
   - *What the file can get wrong*: a key that is no level is an error only if a row has it. libcudf (26.10.2)
     reports an index past the keys itself. An index that nobody wrote can be anything: past the keys it
     gives null, and a null more than libcudf reported is the same error. A footer that calls strings a

@@ -197,8 +197,8 @@ parquet_host_pages <- function(mode) {
 }
 
 # Test hook: from how many rows on, over all files of a read, factors can come as the
-# file's dictionaries: with fewer rows a read of many factors, many levels or many files is
-# slower that way. With an argument, sets it and returns the old value.
+# file's dictionaries: with fewer rows a read of many factors or many files is slower that
+# way. With an argument, sets it and returns the old value.
 parquet_dictionary_rows <- function(n) {
   old <- parquet_state$dictionary_rows
   if (missing(n)) {
