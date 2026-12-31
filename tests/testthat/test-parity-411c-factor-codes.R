@@ -9,7 +9,7 @@
 # - a condition pushed into the reader (libcudf then makes the strings first),
 # - a factor with a column chunk that is not dictionary coded, by the footer, one that is all NA included
 #   (the codes would have to be made on the GPU, which takes more memory and time than the strings),
-# - a footer that doesn't list its pages' encodings (`encoding_stats`; cuplyr's files do, DuckDB's don't), or
+# - a footer that doesn't list its pages' encodings (`encoding_stats`; cuplyr's and DuckDB's files do), or
 # - libcudf 26.02, which has no such option.
 
 fc_has_codes <- function() package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10"
@@ -147,7 +147,7 @@ test_that("#411: a factor whose dictionary the writer gave up is read as strings
                    factor(c(as.character(h), as.character(f)), levels = levels(f)))
 })
 
-test_that("#411: DuckDB's pages with levels in the footer read right, as strings", {
+test_that("#411: DuckDB's pages with levels in the footer read right, as codes", {
   skip_if_no_gpu()
   lv <- sprintf("k%04d", 0:999)
   sql <- "SELECT CASE WHEN i % 11 = 0 THEN NULL ELSE 'k' || lpad(((i * 7919) % 1000)::VARCHAR, 4, '0') END AS f, i::INTEGER AS i FROM range(200000) r(i)"
@@ -157,7 +157,7 @@ test_that("#411: DuckDB's pages with levels in the footer read right, as strings
     path <- fc_duck(sql, lv, o)
     for (threads in c(0, 4)) {
       withr::local_options(cuplyr.parquet_host_threads = threads)
-      expect_identical(fc_read(path, 0), list(f = want, i = as.integer(i)), info = paste(o, threads))
+      expect_identical(fc_read(path, 1), list(f = want, i = as.integer(i)), info = paste(o, threads))
     }
   }
 })
