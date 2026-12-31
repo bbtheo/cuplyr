@@ -1008,6 +1008,9 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     every factor has to be dictionary coded, or the whole read stays on strings, because libcudf would make the
     strings of that column and then a dictionary of them. A chunk of nothing but nulls has no dictionary, so one
     row group in which a factor is all `NA` is enough. A false footer costs time and memory, never a value.
+    Version 2 data pages (by `encoding_stats`) stay on strings too: libcudf doesn't check their number of values against
+    their rows, and with several row groups it follows the index of a row that no value was written for, which
+    lost the GPU where the strings gave an error. cuplyr writes version 1.
   - *The host* (`HostRequest::codes`): such chunks may be decompressed there but are never rewritten, since that
     takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it. The one layout
     this is slower for is a page of about a million rows (DuckDB with a row group that large).

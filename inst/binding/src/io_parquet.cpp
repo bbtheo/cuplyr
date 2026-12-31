@@ -411,14 +411,17 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
 
 // Are the values of a chunk all in dictionary pages, by its footer entry? `encodings` doesn't say what
 // an encoding is for, so PLAIN counts as pages of values, unless `encoding_stats` tells the pages apart.
+// Not with version 2 pages: their header has a number of rows beside the number of values, libcudf doesn't
+// compare the two, and rows without a value get an index nobody wrote, which it follows unchecked.
 bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m) {
     using cudf::io::parquet::Encoding;
+    using cudf::io::parquet::PageType;
     const auto coded = [](Encoding e) { return e == Encoding::PLAIN_DICTIONARY || e == Encoding::RLE_DICTIONARY; };
     bool any = false;
     if (m.encoding_stats && !m.encoding_stats->empty()) {
         for (const auto& e : *m.encoding_stats) {
-            if (e.page_type == cudf::io::parquet::PageType::DICTIONARY_PAGE || e.count <= 0) continue;
-            if (!coded(e.encoding)) return false;
+            if (e.page_type == PageType::DICTIONARY_PAGE || e.count <= 0) continue;
+            if (e.page_type != PageType::DATA_PAGE || !coded(e.encoding)) return false;
             any = true;
         }
         return any;

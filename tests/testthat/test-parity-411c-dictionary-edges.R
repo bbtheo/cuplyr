@@ -1,5 +1,5 @@
 # #411 (item 5): what test-parity-411c-factor-codes.R leaves out: footers that say the wrong
-# thing about dictionaries, a damaged index, and factors without a value beside others.
+# thing about dictionaries, a damaged index, factors without a value in a row group, and version 2 pages.
 # parquet_last_read()$dictionaries is described there.
 
 fe_new <- function() package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10"
@@ -81,4 +81,29 @@ test_that("#411: a factor without a value in some row group keeps the whole read
   expect_identical(fe_read(path), list(data = as.list(d["f"]), dictionaries = as.integer(fe_new())))
   write_parquet_gpu(tbl_gpu(d["none"]), path)
   expect_identical(fe_read(path), list(data = as.list(d["none"]), dictionaries = 0L))
+})
+
+test_that("#411: a factor in version 2 data pages is read as strings", {
+  skip_if_no_gpu()
+  # (their header can name fewer values than rows, which libcudf doesn't check before it follows the indices)
+  # arrow's file with the levels of its text column `f`, a dictionary, put in the footer: field 5 of it, which is
+  # missing, in front of field 6, the string that names the writer
+  b <- readBin(pq_fixture("arrow_layout_zstd_v2.parquet"), "raw", 1e6)
+  text <- collect(read_parquet_gpu(pq_fixture("arrow_layout_zstd_v2.parquet"), columns = "f"))$f
+  lv <- unique(text[!is.na(text)])
+  n <- length(b)
+  footer <- n - 8L - sum(as.integer(b[n - 7:4]) * 256^(0:3))
+  f <- b[(footer + 1L):(n - 8L)]
+  writer <- which(f == as.raw(0x28))
+  writer <- writer[vapply(writer, function(i) identical(f[i + 2:8], charToRaw("parquet")), NA)]
+  expect_length(writer, 1L)
+  string <- function(x) c(as.raw(c(0x18, length(x))), x)  # (shorter than 128 bytes)
+  kv <- c(as.raw(c(0x19, 0x1c)), string(charToRaw("cuplyr.levels.f")),
+          string(charToRaw(enc2utf8(parquet_encode_netstrings(lv)))), as.raw(0))
+  f <- c(f[seq_len(writer - 1L)], kv, as.raw(0x18), f[(writer + 1L):length(f)])
+  path <- withr::local_tempfile(fileext = ".parquet")
+  writeBin(c(b[seq_len(footer)], f, writeBin(length(f), raw(), endian = "little"), charToRaw("PAR1")), path)
+  invisible(parquet_last_read(reset = TRUE))
+  expect_identical(collect(read_parquet_gpu(path, columns = "f", lazy = FALSE))$f, factor(text, levels = lv))
+  expect_identical(parquet_last_read()$dictionaries, 0L)
 })
