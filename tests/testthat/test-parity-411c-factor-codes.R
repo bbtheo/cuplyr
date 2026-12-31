@@ -12,6 +12,8 @@
 #   (the codes would have to be made on the GPU, which takes more memory and time than the strings),
 # - a file that libcudf didn't write, by the footer's `created_by`: other writers' footers don't say whether
 #   the pages are of version 2, and a damaged one of those can cost the session its GPU,
+# - text that the host threads rewrite because that is faster (#411, item 4): it has no dictionary then, and
+#   if one column's text is rewritten, the whole read is one of strings,
 # - fewer rows than parquet_dictionary_rows(), 1,000,000 by default: with many factors, many levels or many
 #   files the strings are faster there, or
 # - libcudf 26.02, which has no such option.
@@ -186,15 +188,18 @@ test_that("#411: DuckDB's pages with levels in the footer read right, as strings
   }
 })
 
-test_that("#411: the host threads don't rewrite the text of a factor that comes as codes", {
+test_that("#411: factors whose text the host threads rewrite come as strings, others as codes", {
   skip_if_no_gpu()
   fc_always()
-  skip_if_not(fc_has_codes(), "libcudf has no dictionary output")
   withr::local_options(cuplyr.parquet_host_threads = 4)
-  old <- parquet_host_pages("rewrite")
+  old <- parquet_host_pages()
   on.exit(parquet_host_pages(old), add = TRUE)
   d <- as.data.frame(fc_cases(12000L))
   path <- fc_file(d)
+  parquet_host_pages("rewrite")
+  expect_identical(fc_read(path, 0), as.list(d))
+  expect_gt(parquet_last_read()$host_text, 0L)
+  parquet_host_pages("all")
   expect_identical(fc_read(path, length(d)), as.list(d))
   expect_identical(parquet_last_read()$host_text, 0L)
   expect_gt(parquet_last_read()$host_chunks, 0L)
