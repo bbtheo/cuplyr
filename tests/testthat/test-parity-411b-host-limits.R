@@ -120,7 +120,7 @@ test_that("an argument R can't translate leaves nothing on the GPU", {
   bad <- "\xff"
   Encoding(bad) <- "bytes"
   atom <- list(list(col = "i", op = "GREATER", type = "INT32", value = 5))
-  read <- function() gpu_parquet_read(f, bad, -1, "INT32", list(NULL), atom, "i", "INT32", character(), 4, "rule")
+  read <- function() gpu_parquet_read(f, bad, -1, "INT32", list(NULL), atom, "i", "INT32", character(), 4, "rule", 1e5)
   try(read(), silent = TRUE)
   before <- ph_used()
   for (k in 1:5) expect_error(read())

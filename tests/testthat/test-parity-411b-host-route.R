@@ -92,7 +92,7 @@ test_that("a read that stops with its columns on the GPU frees them", {
   write_parquet_gpu(tbl_gpu(data.frame(x = seq_len(n) / 2)), f)
   # (the binding holds what libcudf returned to the names and types that R expects)
   read <- function(name = "x", type = "FLOAT64") {
-    gpu_parquet_read(f, NULL, -1, "FLOAT64", list(NULL), list(), name, type, character(), 4, "all")
+    gpu_parquet_read(f, NULL, -1, "FLOAT64", list(NULL), list(), name, type, character(), 4, "all", 1e5)
   }
   p <- read()
   expect_identical(attr(p, "host_chunks"), 1L)

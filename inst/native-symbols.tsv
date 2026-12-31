@@ -24,7 +24,7 @@ _cuplyr_gpu_parquet_open	1
 _cuplyr_gpu_parquet_counts	1
 _cuplyr_gpu_parquet_host_pinned	1
 _cuplyr_gpu_parquet_host_simulate	1
-_cuplyr_gpu_parquet_read	11
+_cuplyr_gpu_parquet_read	12
 _cuplyr_gpu_parquet_write	8
 _cuplyr_parquet_encode_netstrings	1
 _cuplyr_parquet_decode_netstrings	1

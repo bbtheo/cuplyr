@@ -102,8 +102,8 @@ gpu_parquet_host_simulate <- function(what) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_host_simulate`, what)
 }
 
-gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages)
+gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows)
 }
 
 gpu_parquet_write <- function(xptr, names, path, compression, row_group_size, kv_keys, kv_vals, slice_bytes) {

@@ -720,7 +720,7 @@ test_that("perf: parquet_read_factor", {
   write_parquet_gpu(tbl_gpu(df, lazy = FALSE), path)
   expect_identical(dim(read_parquet_gpu(path, lazy = FALSE)), c(1000000L, 4L))
   if (package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10") {  # (26.02 makes the strings)
-    expect_gt(parquet_last_read()$dictionaries, 0L)
+    expect_identical(parquet_last_read()$dictionaries, 4L)
   }
 
   expect_no_perf_regression("parquet_read_factor", function() {

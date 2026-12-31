@@ -998,25 +998,30 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
     them it rewrote.
-- **Factors come as dictionaries** when they are the only text of a read (libcudf 26.10,
+- **Factors come as dictionaries** when they are the only text of a read of cuplyr's own files (libcudf 26.10,
   `output_dict_columns`; 26.02 has no such option). libcudf then gives the distinct strings and an index per
   row, and `dictionary_to_codes()` looks the strings up among the levels: no string per row is made, which is
   most of a factor's GPU memory and part of its time.
-  - *When*: libcudf's option holds for every flat text column, and with a filter it makes the strings first, so
-    `gpu_parquet_read()` offers the factors only without other text and without a pushed condition.
-    `all_dictionary_coded()` decides from the footers, at each parse in `read_files()`: every chunk with rows of
-    every factor has to be dictionary coded in version 1 data pages by its `encoding_stats` (which files of
-    cuplyr and DuckDB have; `encodings` alone doesn't do), or the whole read stays on strings, because libcudf would make the
-    strings of that column and then a dictionary of them. A chunk of nothing but nulls has no dictionary, so one
-    row group in which a factor is all `NA` is enough. A false footer costs time and memory, never a value.
-    Version 2 data pages are out because libcudf doesn't check their number of values against
-    their rows, and with several row groups follows the index of a row that no value was written for, which
-    lost the GPU where the strings gave an error.
+  - *When*: libcudf's option holds for every flat text column, and with a filter or a row limit (a preview) it
+    makes the strings first and then a dictionary of them. So `gpu_parquet_read()` offers the factors only without
+    other text, a pushed condition or a limit, and `want_dictionaries()` decides from the footers, at each parse in
+    `read_files()`. The files need 100,000 rows together (`parquet_dictionary_rows()`; below that ten factors
+    are slower as dictionaries), and every chunk with rows of every factor has to be dictionary coded in
+    version 1 data pages by its `encoding_stats`, with as many values as its row group has rows. Otherwise the
+    whole read stays on strings. A chunk of nothing but nulls has no dictionary, so one row group in which a factor
+    is all `NA` is enough.
+  - *Whose files*: only those whose `created_by` begins with "cudf version". libcudf doesn't compare the number of
+    values of a version 2 data page with its number of rows, and with several row groups follows the index
+    of a row that no value was written for: one damaged byte loses the GPU, where the strings mostly give an error.
+    So version 2 pages have to be told apart, and arrow's footers call them version 1. Arrow writes no
+    levels of its own but keeps cuplyr's when it writes such a file anew.
   - *The host* (`HostRequest::codes`): such chunks may be decompressed there but are never rewritten, since that
-    takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it. The one layout
-    this is slower for is a page of about a million rows (DuckDB with a row group that large).
-  - *What the file can get wrong*: a key that is no level is an error only if a row has it. An index past the keys
-    gives null, and a null more than libcudf reported is the same error.
+    takes the dictionary away. Their walk still counts in the rule, because libcudf still makes it.
+  - *What the file can get wrong*: a key that is no level is an error only if a row has it. libcudf (26.10.2)
+    reports an index past the keys itself. An index that nobody wrote can be anything: past the keys it
+    gives null, and a null more than libcudf reported is the same error. A footer that calls strings a
+    dictionary costs time and memory only. One in which two row groups have false numbers of rows and values that
+    cancel out can give wrong levels, or lose the GPU, as it does by way of strings.
   - `parquet_last_read()$dictionaries` counts the factor columns that came this way.
 - **The INT_MIN check trusts statistics.** A column is not reduced when every row group's min
   statistic (from the read's own parse) is above the sentinel, the chunk has the schema's physical

@@ -409,14 +409,14 @@ std::vector<char> int_min_ruled_out(const std::vector<FileMetaData>& md, const s
     return ok;
 }
 
-// Does the footer entry of a chunk say that all its data pages are of version 1 and coded with a
-// dictionary? Only `encoding_stats` can say it, which cuplyr's files have. Not version 2 pages: their
-// header has a number of rows beside the number of values, libcudf doesn't compare the two, and rows
-// without a value get an index nobody wrote, which it follows unchecked.
-bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m) {
+// Does the footer entry of a chunk of `rows` rows say that it has a value for each, and that all its data
+// pages are of version 1 and coded with a dictionary? Not version 2 pages: their header has a number of
+// rows beside the number of values, libcudf doesn't compare the two, and rows without a value get an index
+// nobody wrote, which it follows unchecked.
+bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t rows) {
     using cudf::io::parquet::Encoding;
     using cudf::io::parquet::PageType;
-    if (!m.encoding_stats) return false;
+    if (!m.encoding_stats || m.num_values != rows) return false;
     bool any = false;
     for (const auto& e : *m.encoding_stats) {
         if (e.page_type == PageType::DICTIONARY_PAGE || e.count <= 0) continue;
@@ -427,26 +427,30 @@ bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m) {
     return any;
 }
 
-// Is every chunk with rows of the text columns `factors` coded with a dictionary, by the footers? libcudf
-// turns a column with any other chunk (one of nothing but nulls has no dictionary either) into strings and
-// then makes a dictionary of those, which takes more time and memory than the strings alone. A false footer
-// costs just that; the values are right.
-bool all_dictionary_coded(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors) {
+// Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
+// together (below that many factors are slower as such), and every chunk with rows of these columns is coded with a
+// dictionary. libcudf turns a column with any other chunk (one of nothing but nulls has no dictionary either)
+// into strings and then makes a dictionary of those, which takes more time and memory than the strings alone.
+// Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
+bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
     std::unordered_map<std::string, int> want;
     for (size_t j = 0; j < factors.size(); ++j) want.emplace(factors[j], static_cast<int>(j));
     bool any = false;
+    double rows = 0;
     for (const auto& f : md) {
+        if (!f.created_by.starts_with("cudf version")) return false;
         const std::vector<int> col = column_of_element(f, want);
         for (const auto& rg : f.row_groups) {
             if (rg.num_rows == 0) continue;
+            rows += static_cast<double>(rg.num_rows);
             for (const auto& c : rg.columns) {
                 if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() || col[c.schema_idx] < 0) continue;
-                if (!dictionary_coded(c.meta_data)) return false;
+                if (!dictionary_coded(c.meta_data, rg.num_rows)) return false;
                 any = true;
             }
         }
     }
-    return any;
+    return any && rows >= min_rows;
 }
 
 // The min() of null_int_min() for many short columns at once: they are laid end to end and
@@ -1024,10 +1028,10 @@ struct FilesRead {
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
 // that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
-// they do if all_dictionary_coded() says so of the footers just parsed.
+// they do if want_dictionaries() says so of the footers just parsed.
 FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::HostRequest host,
                      const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad,
-                     const std::vector<std::string>& factors) {
+                     const std::vector<std::string>& factors, double dictionary_rows) {
     using cuplyr::HostPagesError;
     using cuplyr::HostUse;
     for (;;) {
@@ -1048,7 +1052,8 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
             FilesRead out;
             out.no_int_min = int_min_ruled_out(footers, expect, stats_bad);
             auto how = options;
-            host.codes = !factors.empty() && all_dictionary_coded(footers, factors) && cuplyr::parquet_output_dictionaries(how);
+            host.codes = !factors.empty() && want_dictionaries(footers, factors, dictionary_rows) &&
+                         cuplyr::parquet_output_dictionaries(how);
             try {
                 plan = cuplyr::parquet_host_plan(host, sources, footers);
             } catch (const std::exception&) {  // (no memory)
@@ -1083,7 +1088,8 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // is the R-facing GPU type of each output column, `levels` the level vector of a factor column (NULL elsewhere),
 // `filters` the atoms of the pushed predicate (see filter_atoms()). Up to `host_threads` host
 // threads may decompress column chunks; `host_pages` says which: "rule", the ones estimated to be
-// faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Flags for R
+// faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Factors come as
+// dictionaries only from `dictionary_rows` rows on. Flags for R
 // are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
 // run), host_chunks, host_text, dictionaries (factor columns that came as such), lossy, u64_over, dec_over, bad_factor.
@@ -1093,7 +1099,8 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // region of the UnwindToken (r_unwind.hpp, and the rules above the download code in transfer_io.cpp).
 // [[Rcpp::export(rng = false)]]
 SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters,
-                      SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages) {
+                      SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages,
+                      SEXP dictionary_rows) {
     using namespace cuplyr;
     UnwindToken token;  // first: before any C++ object exists
     Rcpp::Shield<SEXP> out(new_gpu_table_xptr());
@@ -1132,10 +1139,10 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     const auto options = builder.build();
     kvikio_defaults();
 
-    // libcudf's option holds for all text of a read, and with a filter it makes the strings first: factors
-    // come as dictionaries only when there is nothing else
+    // libcudf's option holds for all text of a read, and with a filter or a row limit it makes the strings
+    // first: factors come as dictionaries only when there is nothing else
     std::vector<std::string> factors;
-    if (!filter.root && types.size() == to.size() && names.size() == to.size()) {
+    if (!filter.root && limit < 0 && types.size() == to.size() && names.size() == to.size()) {
         for (size_t j = 0; j < to.size(); ++j) {
             if (types[j] != "STRING") continue;
             if (to[j] != "DICTIONARY32") {
@@ -1146,7 +1153,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         }
     }
 
-    FilesRead got = read_files(options, std::move(host), names, untrusted, factors);
+    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, Rf_asReal(dictionary_rows));
 
     const auto& info = got.table.metadata.schema_info;
     auto cols = got.table.tbl->release();
