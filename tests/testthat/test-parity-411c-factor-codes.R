@@ -7,8 +7,8 @@
 # (an integer; 0 for the route that makes the strings). That route stays for a read that has
 # - a column of text beside the factors (libcudf's option holds for every text column),
 # - a condition pushed into the reader (libcudf then makes the strings first),
-# - a factor whose column chunks are not all dictionary coded, by the footer (the codes would have to
-#   be made on the GPU, which takes more memory than the strings), or
+# - a factor with a column chunk that is not dictionary coded, by the footer, one that is all NA included
+#   (the codes would have to be made on the GPU, which takes more memory and time than the strings), or
 # - libcudf 26.02, which has no such option.
 
 fc_has_codes <- function() package_version(cuplyr_build_versions()[["libcudf"]]) >= "26.10"
@@ -90,9 +90,12 @@ test_that("#411: files and row groups with different dictionaries read right", {
   parts <- list(c("a", "b"), c("c", NA, "b"), "d", NA, c("b", "a", "d", "c"))
   parts <- lapply(parts, function(v) factor(rep_len(v, 3000), levels = lv))
   whole <- factor(unlist(lapply(parts, as.character)), levels = lv)
-  expect_identical(fc_read(fc_file(data.frame(f = whole), row_group_size = 3000), 1)$f, whole)
+  # (a row group without a value has no dictionary: libcudf would have to make one for the whole column)
+  expect_identical(fc_read(fc_file(data.frame(f = whole), row_group_size = 3000), 0)$f, whole)
+  some <- whole[-(9001:12000)]
+  expect_identical(fc_read(fc_file(data.frame(f = some), row_group_size = 3000), 1)$f, some)
   paths <- vapply(parts[c(1, 2, 3, 5)], function(f) fc_file(data.frame(f = f), envir = parent.frame(2)), "")
-  expect_identical(fc_read(paths, 1)$f, whole[-(9001:12000)])
+  expect_identical(fc_read(paths, 1)$f, some)
 })
 
 test_that("#411: text beside a factor, a pushed condition and a selection", {
