@@ -64,13 +64,12 @@ bytes, 0 or more. Unset: a quarter of the free GPU memory, at most 1 GiB.
 resource keeps before returning memory to the driver, 0 or more. Unset
 (the default): no automatic release.
 \item \code{cuplyr.parquet_pushdown}: \code{TRUE} (the default) or \code{FALSE}. \code{FALSE} reads
-Parquet files without projection and predicate pushdown. See
-\code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
+Parquet files without projection and predicate pushdown, and whole for a
+\code{head()}, \code{tail()} or \code{slice()}. See \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.parquet_host_threads}: the most CPU threads that decompress the
-pages of a Parquet file, or rewrite its text, where that is faster than
-on the GPU, a whole number from 0 (leave it to the GPU) to 16. The default
-is 4. See
-\code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
+pages of a Parquet file, decode those of a few rows, or rewrite its text,
+where that is faster than on the GPU, a whole number from 0 (leave it to
+the GPU) to 16. The default is 4. See \code{\link[=read_parquet_gpu]{read_parquet_gpu()}}.
 \item \code{cuplyr.roll_median} (\code{CUPLYR_ROLL_MEDIAN}): \code{"exact"} (the default) or
 \code{"frollmedian"}, the engine of \code{\link[=roll_median]{roll_median()}}.
 \item \code{cuplyr.install_lock_timeout}: the number of seconds \code{\link[=cuplyr_install]{cuplyr_install()}}

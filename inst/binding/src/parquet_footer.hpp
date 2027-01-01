@@ -49,6 +49,39 @@ FooterInfo parquet_footer_info(const uint8_t* buf, size_t n, uint64_t file_size)
 // from several threads: plain C++ only, nothing thrown.
 FooterInfo parquet_open_footer(const std::string& path);
 
+// The same with where the pages are: the rows of each row group, and its column chunks, one per column in the order
+// of `names`. Filled when the walk knows the file. Not counted among the walks.
+struct FooterChunk {
+    int64_t at = 0, data_at = 0;    // file offsets: of the chunk, of its first data page
+    int64_t len = 0, unc = 0;       // its bytes in the file and uncompressed
+    int64_t values = 0;
+    int64_t type = -1, codec = -1;  // as the format numbers them
+    int64_t pages = 0;              // its data pages; 0: the footer doesn't say
+    bool optional = false;          // can the column hold nulls?
+    bool here = false;              // it lies in this file, by its numbers
+    bool operator==(const FooterChunk&) const = default;
+};
+struct FooterPlaces {
+    std::vector<int64_t> rows;
+    std::vector<FooterChunk> chunks;  // row group by row group
+    bool operator==(const FooterPlaces&) const = default;
+};
+FooterInfo parquet_open_footer(const std::string& path, FooterPlaces& places);
+
+// A walked footer, for a second look at the same file a moment later (a run checks its files, then goes for rows by their
+// position). It may tell that the rows aren't worth the while, but nothing is read by it before parquet_footer_still().
+struct WalkedFooter {
+    uint64_t file_size = 0;
+    std::string bytes;  // empty: a long footer, of which only the walk is kept
+    FooterInfo info;    // (without `kv`; `known` false: nothing is kept)
+    FooterPlaces places;
+};
+// parquet_open_footer(path) that keeps its walk in `keep`. `keep.info` is left to the caller, who has it as the answer.
+FooterInfo parquet_open_footer(const std::string& path, WalkedFooter& keep);
+// Reads the footer of `path` again: does it still say what was walked? Yes if the file's size and every byte of the footer
+// are what they were; for a long one, if another walk gives the same rows, columns and places.
+bool parquet_footer_still(const std::string& path, const WalkedFooter& walked);
+
 // How often the reader did what the tests count (parquet_footer_counts() in R). Counted
 // where it happens; atomic because the walk runs in threads.
 struct ParquetCounts {
@@ -60,7 +93,10 @@ struct ParquetCounts {
     std::atomic<uint64_t> int_min_reduce{0};  // device reductions of the INT_MIN check
     std::atomic<uint64_t> page_index_only{0}; // reads that got a file's page index alone
     std::atomic<uint64_t> rule_header{0};     // page headers read to choose between host and GPU
-    std::atomic<uint64_t> read_ahead{0};      // column chunks of cold files asked for ahead of the read
+    std::atomic<uint64_t> read_ahead{0};      // column chunks of cold files asked for ahead of the read (by position: runs of
+                                              // chunks that touch, and page headers)
+    std::atomic<uint64_t> pages_stopped{0};   // pages at which rows by position turned out to be more work than their row groups
+    std::atomic<uint64_t> rows_header{0};     // page headers read to choose between the pages and the row groups of such rows
 };
 ParquetCounts& parquet_counts();
 

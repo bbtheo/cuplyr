@@ -34,6 +34,7 @@ test-parity-F93-options.R       # option parsing at load, the computed pool_init
 # --- gives libcudf damaged files, which can cost the process its GPU ---------------
 test-parity-411b-page-headers.R   # bytes of page headers changed, read by libcudf alone and by the host route
 test-parity-411b-footer-damage.R  # the same for the numbers in footers
+test-parity-412-damage.R          # page headers and gzip pages changed, read by libcudf and by the page route
 
 # --- asserts wall-clock time -------------------------------------------------------
 test-74-a2-cost.R               # timing_medians()

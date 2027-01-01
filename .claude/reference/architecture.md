@@ -262,7 +262,7 @@ R files are named after their verb. The ones that aren't, or that hold more than
 | `R/window.R`, `R/across.R`, `R/colwise.R`, `R/pow.R`, `R/regex.R`, `R/roll.R` | window planning; `across()` expansion; `mutate_at()` and friends; `^`; regular expressions; `roll_*()` |
 | `R/summarise-post.R`, `R/minmax-warn.R` | arithmetic around reducers; dplyr's warning for `min()`/`max()` of nothing |
 | `R/fallback.R`, `R/verb-errors.R`, `R/mutate-errors.R` | the CPU route and its reasons; dplyr's error calls and contexts |
-| `R/io.R`, `R/io-csv.R`, `R/pushdown.R` | parquet, CSV, what a file scan takes from the plan |
+| `R/io.R`, `R/io-csv.R`, `R/pushdown.R`, `R/parquet-rows.R` | parquet, CSV, what a file scan takes from the plan; the rows it is asked for by position |
 | `R/tz.R`, `R/col-attrs.R`, `R/vctrs.R`, `R/generics.R` | zones; column attributes; the vctrs contract; dplyr's extension generics, `[`, `$` and assignment |
 | `R/binding.R`, `R/runtime.R`, `R/options.R`, `R/gpu-memory.R` | loading, installing, the options registry (`cuplyr_opt()`), memory reporting and the memory resource |
 
@@ -279,6 +279,7 @@ C++ in `inst/binding/src/`: `ops_<verb>.cpp` holds the kernels of a verb, and
 | `transfer_io.cpp`, `transfer_staging.*`, `r_strings.hpp`, `r_to_column.hpp` | upload and collect |
 | `io_parquet.cpp`, `parquet_footer.*`, `io_csv.cpp`, `io_common.hpp` | file readers, the footer check, what the readers share |
 | `parquet_host_pages.*`, `parquet_pages.hpp`, `parquet_text_pages.hpp`, `parquet_snappy.hpp` | decompressing Parquet pages on the host and rewriting those of text: which chunks, the threads, the page headers, the strings |
+| `parquet_rows.*`, `parquet_row_pages.hpp`, `parquet_host_work.hpp` | rows of a Parquet file by position: which row groups or pages, their cost, the upload; the decoder of single pages; files, threads and pinned slots, shared with `parquet_host_pages.cpp` |
 | `r_unwind.hpp` | `UnwindToken`: R calls that can jump out of C++ |
 | `sorted_path.*` | the sorted fast paths |
 | `memory_resource.cpp`, `cuplyr_mr.hpp`, `gpu_scope.cpp` | the memory resource, its RMM shims, release scopes |
@@ -998,6 +999,69 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     R, so they can run under a sanitizer on their own: do that after changing them.
   - `parquet_last_read()$host_chunks` is the number of chunks the host took, `$host_text` how many of
     them it rewrote.
+- **Rows by position** (`R/parquet-rows.R`, `parquet_rows.cpp`). libcudf reads whole column chunks whatever its row
+  limit says. So `head()`, `tail()` and `slice()` hand their positions to the scan below them, and it brings the rows'
+  pages or row groups.
+  - *Which plans*: `scan_rows_wanted()` alone says so, for `lower_slice()` and for `explain()`. Between the step
+    and the scan only `select()`, `rename()`, `collapse()` and `mutate()`s that neither signal nor hold a vector constant;
+    no pushed condition, preview or shared scan; no column whose read can signal (`scan_quiet_types`): a row that
+    isn't read can't have warned.
+  - *The rows* become ascending ranges by the row counts of the check's footers (`scan_rows_request()`,
+    `WantedRows`). Only files that hold some are opened. Another count in the read's own parse means that the file
+    changed in between: everything is read.
+  - *Pages* (`gpu_parquet_read_pages()`): goes by cuplyr's own footer walk (`FooterPlaces`; libcudf's parse alone takes
+    longer than such a read when there are many row groups), then from page header to page header; the threads
+    decode the pages that hold rows (`parquet_row_pages.hpp`) and columns share upload buffers of up to 1 MB.
+    The walk is the one of the check a moment before (`WalkedFooter`, for up to 64 files), so that a "no" costs next to nothing:
+    the estimate needs no file. Before anything is read by it, `parquet_footer_still()` reads the footer again and compares
+    every byte (past 1 MB of footer: another walk's result); a footer that changed is left to the row groups.
+    `NULL`: not this way. It words no error; whatever it finds odd goes to the row groups and from there to the
+    routes of `read_files()`, so errors are those of an ordinary read. Only a lack of memory passes through, for
+    `wrap_gpu_call()`. A page that is read is checked to its end, and so is its dictionary. Not known to it: nested
+    columns, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT, lz4, brotli, and the types that `kind_of()` leaves out.
+  - *Row groups* (`keep_row_groups()`): the others are taken out of the `FileMetaData` of each parse in `read_files()`,
+    before the host plan, the INT_MIN check and `want_dictionaries()`, so these see a smaller file.
+    `gpu_slice_ranges()` then maps `slice()`'s positions to the rows that came.
+  - *The choice* (`estimate()`, `groups_ms()`): estimated times, fitted on an RTX 5070 and a desktop CPU. Refit with
+    `parquet_rows_route("pages")` against `("groups")`. Where a footer doesn't say how many pages a chunk has, that
+    is taken for one, and only if that speaks against pages are page headers read, in the first row group with wanted rows
+    and only for columns over 64 KB uncompressed there (a smaller one stays at one page). First one, of the largest chunk: its
+    rows stand for the pages of all columns, and if the pages lose by that, it stays at one (a gain can be missed where
+    other columns have more pages than that one). Else one per column, and a cold disk is asked for all of them before the next is
+    waited for: one after the other they took 0.05 ms each, with 300 columns as long as the whole read.
+    Some older writers (Polars before February 2026, parquet-mr 1.8) don't name a chunk's dictionary and give its place as
+    that of the first data page. There the first page is the dictionary, so the header behind it is read too and says how many
+    pages there are; how large the dictionary is (`Task::dict`, from the footer otherwise) its own header says. If the largest
+    chunk has one, the first guess gives all columns one. Headers that lie past the KB read with the first ones are asked of a
+    cold disk all at once as well: two waits for all columns, not two for each. Anything but one dictionary with a data page
+    behind it goes to the row groups. Where no header is read, such a chunk counts as one without a dictionary.
+    Work is counted while
+    pages are read, by the sizes their headers say: past 1.25 times what the row groups would take, and the time the levels'
+    table took, the read stops and goes there (what was done is lost then, so not for a little).
+    Snappy has no fixed cost per MB: it takes time by the pairs of copies a page is made of, and
+    `snappy_pairs()` says how many that can be, from how small the page got. None where nothing got smaller (integers over
+    a wide range), one per value for numbers of 8 bytes, fewer for long text. To refit it, time `snappy_decode()` alone
+    on the pages of a few files and count the pairs. A factor also takes time by the strings that are looked up among its
+    levels: a chunk's dictionary, or every row of its pages where it has none. And the table they are looked up in has to be
+    made of *all* levels, for however few rows (`rows::Levels`, one flat table: 25 ms for a million, 1 ms for 75,000). The row
+    groups need the levels on the GPU too, so only extra time counts (`levels_ms()`, from 15,000 levels a column on, and more
+    than the table takes by now: pages would still pay a bit past 100,000 levels). On the other side a factor whose
+    dictionary is large costs the row groups a lookup per row. Together, `head()` leaves the pages at about 100,000 levels.
+    A CPU slower than the desktop's makes pages look too cheap (nothing measures it while pages are read).
+    The time of the row groups has a term for the longest page to decompress, one for a text page's dictionary (its size
+    and its indices) and one for the strings of a text page without one, each of which one thread of the GPU goes through.
+    The first is no longer than the host's threads would take for all of the pages: a few small chunks go to them.
+    They count where the number of pages is known, from the footer or from the header read above.
+    Whether a file is cold is asked last (`cold()` makes the kernel fetch bytes, and the host plan would take the
+    chunks for being there), of the first chunk by `mincore()` (`absent()`), which fetches nothing. If it goes to the row
+    groups after that, nothing has been asked of the disk but those page headers, where the footer has no page counts: the
+    host plan does that itself, on a thread of its own.
+    If it stays with the pages, one more thread, which decodes nothing, asks for the chunks that are read in one go while
+    the others decode (also with `cuplyr.parquet_host_threads` at 1, as in the host plan; only 0 rules it out), and
+    these go by the file's order, not the longest chunk first. A warm file has neither. Asking takes 0.2 ms per MB:
+    before the decoding, that made slices of a cold file slower than reading all of it.
+  - `parquet_last_read()$route` is "file", "groups" or "pages", `$rows_read` the rows that came to the GPU.
+  - `parquet_row_pages.hpp` reads untrusted bytes: the same holds as for `parquet_pages.hpp`.
 - **Factors come as dictionaries** when they are the only text of a read of cuplyr's own files (libcudf 26.10,
   `output_dict_columns`; 26.02 has no such option). libcudf then gives the distinct strings and an index per
   row, and `dictionary_to_codes()` looks the strings up among the levels: no string per row is made, which is
@@ -1005,7 +1069,9 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *When*: libcudf's option holds for every flat text column, and with a filter or a row limit (a preview) it
     makes the strings first and then a dictionary of them. So `gpu_parquet_read()` offers the factors only without
     other text, a pushed condition or a limit, and `want_dictionaries()` decides from the footers, at each parse in
-    `read_files()`. The files need 1,000,000 rows together (`parquet_dictionary_rows()`), and every chunk with
+    `read_files()`. The files need 1,000,000 rows together (`parquet_dictionary_rows()`; all
+    rows of the files that are read, also when only some of their row groups are, but not files that `head()`, `tail()`
+    or `slice()` leave out), and every chunk with
     rows of every factor has to be dictionary coded in version 1 data pages by its `encoding_stats`, with as
     many values as its row group has rows. Otherwise the whole read stays on strings. A chunk of nothing but
     nulls has no dictionary, so one row group in which a factor is all `NA` is enough.
@@ -1044,7 +1110,8 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   trusts the same statistics.
 - `parquet_footer_counts()` counts walks (open and check; not the walk that finds a page index),
   libcudf footer parses, 0-row reads, INT_MIN reductions
-  and page-index-only handovers (for tests).
+  and page-index-only handovers, the page headers that a read by position chose by, and the pages at which it gave up
+  (for tests).
 - The schema holds mapped types only (`parquet_type_map()`), so no verb sees a type the file
   introduced. An INT_MIN or INT64_MIN in a file is nulled at read: it is R's `NA`.
 - libcudf compares the schemas of several files element by element, annotations included, so files

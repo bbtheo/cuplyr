@@ -13,6 +13,7 @@
 #include "ops_common.hpp"
 #include "parquet_footer.hpp"
 #include "parquet_host_pages.hpp"
+#include "parquet_rows.hpp"
 #include "r_strings.hpp"
 #include "r_to_column.hpp"
 #include "r_unwind.hpp"
@@ -426,23 +427,20 @@ bool dictionary_coded(const cudf::io::parquet::ColumnChunkMetaData& m, int64_t r
     return any;
 }
 
-// Should the text columns `factors` come as dictionaries? By the footers: when the files have `min_rows` rows
-// together (with fewer, the strings are faster for many factors or many files), and every chunk with rows of
+// Should the text columns `factors` come as dictionaries? By the footers: when every chunk with rows of
 // these columns is coded with a dictionary. libcudf turns a column with any other chunk (one of nothing but
 // nulls has no dictionary either) into strings and then makes a dictionary of those, which takes more time and
 // memory than the strings alone. A chunk that the host rewrites has no `encoding_stats` left, and counts as such.
 // Only for files that libcudf wrote: arrow's footers call pages of version 2 version 1.
-bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors, double min_rows) {
+bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<std::string>& factors) {
     std::unordered_map<std::string, int> want;
     for (size_t j = 0; j < factors.size(); ++j) want.emplace(factors[j], static_cast<int>(j));
     bool any = false;
-    double rows = 0;
     for (const auto& f : md) {
         if (!f.created_by.starts_with("cudf version")) return false;
         const std::vector<int> col = column_of_element(f, want);
         for (const auto& rg : f.row_groups) {
             if (rg.num_rows == 0) continue;
-            rows += static_cast<double>(rg.num_rows);
             for (const auto& c : rg.columns) {
                 if (c.schema_idx < 0 || static_cast<size_t>(c.schema_idx) >= col.size() || col[c.schema_idx] < 0) continue;
                 if (!dictionary_coded(c.meta_data, rg.num_rows)) return false;
@@ -450,7 +448,7 @@ bool want_dictionaries(const std::vector<FileMetaData>& md, const std::vector<st
             }
         }
     }
-    return any && rows >= min_rows;
+    return any;
 }
 
 // The min() of null_int_min() for many short columns at once: they are laid end to end and
@@ -648,6 +646,8 @@ struct SameAnswer {
     }
 };
 
+constexpr size_t kMostWalked = 64;  // files whose walks are kept
+
 }  // namespace
 
 // The facts of gpu_parquet_probe() for all files of a scan, without a libcudf call for the
@@ -655,13 +655,17 @@ struct SameAnswer {
 // distinct answer (names, types, kv, stats_bad), in the order they first appear, `which`
 // the entry of each file, `nrow` and `row_groups` each file's own. `fail` is the first file
 // that can't be opened this way (0: none); nothing is said of it or the files after it:
-// R/io.R raises its error through gpu_parquet_probe().
+// R/io.R raises its error through gpu_parquet_probe(). With `keep` there is `walked` too, a pointer with the walks for
+// gpu_parquet_read_pages() (WalkedFooter), which takes them.
 // [[Rcpp::export]]
-List gpu_parquet_open(CharacterVector paths_) {
+List gpu_parquet_open(CharacterVector paths_, bool keep = false) {
     const std::vector<std::string> paths = utf8_vector(paths_);
     const size_t n = paths.size();
     std::vector<cuplyr::FooterInfo> got(n);
-    in_threads(n, [&](size_t i) { got[i] = cuplyr::parquet_open_footer(paths[i]); });
+    auto walked = std::make_unique<std::vector<cuplyr::WalkedFooter>>(keep && n <= kMostWalked ? n : 0);
+    in_threads(n, [&](size_t i) {
+        got[i] = walked->empty() ? cuplyr::parquet_open_footer(paths[i]) : cuplyr::parquet_open_footer(paths[i], (*walked)[i]);
+    });
 
     IntegerVector which(n), row_groups(n);
     NumericVector nrow(n);
@@ -707,14 +711,23 @@ List gpu_parquet_open(CharacterVector paths_) {
         nrow[i] = in.nrow;
         row_groups[i] = in.row_groups;
     }
-    return List::create(_["infos"] = List(out.begin(), out.end()), _["which"] = which, _["nrow"] = nrow,
-                        _["row_groups"] = row_groups, _["fail"] = fail);
+    List all = List::create(_["infos"] = List(out.begin(), out.end()), _["which"] = which, _["nrow"] = nrow,
+                            _["row_groups"] = row_groups, _["fail"] = fail);
+    if (!walked->empty()) {
+        for (size_t i = 0; i < n; ++i) {
+            if (!(*walked)[i].info.known) continue;
+            got[i].kv.clear();
+            (*walked)[i].info = std::move(got[i]);
+        }
+        all["walked"] = XPtr<std::vector<cuplyr::WalkedFooter>>(walked.release());
+    }
+    return all;
 }
 
 // What the reader has done since the last reset (the hooks of the footer tests):
 // footers parsed by the walk and by libcudf, zero-row reads, device reductions of the
 // INT_MIN check, reads that were given a file's page index alone, and what
-// parquet_host_pages.cpp counts.
+// parquet_host_pages.cpp and parquet_rows.cpp count.
 // [[Rcpp::export]]
 NumericVector gpu_parquet_counts(bool reset) {
     auto& c = cuplyr::parquet_counts();
@@ -723,9 +736,10 @@ NumericVector gpu_parquet_counts(bool reset) {
     };
     NumericVector out = NumericVector::create(take(c.walk), take(c.libcudf_footer), take(c.probe_read),
                                               take(c.int_min_reduce), take(c.page_index_only),
-                                              take(c.rule_header), take(c.read_ahead));
+                                              take(c.rule_header), take(c.read_ahead), take(c.pages_stopped),
+                                              take(c.rows_header));
     out.names() = CharacterVector::create("walk", "libcudf_footer", "probe_read", "int_min_reduce",
-                                          "page_index_only", "rule_header", "read_ahead");
+                                          "page_index_only", "rule_header", "read_ahead", "pages_stopped", "rows_header");
     return out;
 }
 
@@ -1020,6 +1034,8 @@ struct FilesRead {
     cudf::io::table_with_metadata table;
     std::vector<char> no_int_min;  // int_min_ruled_out()
     cuplyr::HostDone host;         // column chunks the host made
+    bool by_group = false;         // only the row groups with wanted rows were read, and `kept` are their rows
+    std::vector<cuplyr::rows::Range> kept;
 };
 
 // Read the files of `host`, which also says what may be decompressed on the host
@@ -1029,12 +1045,27 @@ struct FilesRead {
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
 // that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
 // they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
-// has no dictionary there, and is faster without.
+// has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
+// (with fewer, the strings are faster for many factors or many files): all rows of the files that are read, also when
+// only some of their row groups are. With `want` those are the files that hold its rows.
+//
+// With `want` only the row groups that hold its rows are read. The others are taken out of each new parse of the
+// footers, before anything looks at them, so the numbers of the groups in `host.several` stay what they are when the
+// read starts again. If a file has other rows than `want` goes by, it changed a moment ago, and all is read.
 FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::HostRequest host,
                      const std::vector<std::string>& expect, const std::vector<std::string>& stats_bad,
-                     const std::vector<std::string>& factors, double dictionary_rows) {
+                     const std::vector<std::string>& factors, double dictionary_rows, const cuplyr::WantedRows* want) {
     using cuplyr::HostPagesError;
     using cuplyr::HostUse;
+    const std::vector<std::string> all_paths = host.paths;
+    const auto by_group = [&](bool on) {
+        host.paths = all_paths;
+        host.several.clear();
+        if (!on) want = nullptr;
+        else for (size_t i = 0; i < want->files.size(); ++i) host.paths[i] = all_paths[want->files[i].path];
+        if (on) host.paths.resize(want->files.size());
+    };
+    if (want) by_group(true);
     for (;;) {
         cuplyr::HostPlan plan;
         try {
@@ -1049,8 +1080,14 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 footers = cudf::io::read_parquet_footers(parse);
             }
             cuplyr::parquet_counts().libcudf_footer.fetch_add(host.paths.size(), std::memory_order_relaxed);
-            check_page_index(footers, host.paths, expect);
+            double n_rows = 0;
+            for (const FileMetaData& f : footers) n_rows += static_cast<double>(f.num_rows);
             FilesRead out;
+            if (want && !(out.by_group = cuplyr::keep_row_groups(footers, *want, out.kept))) {
+                by_group(false);
+                continue;
+            }
+            check_page_index(footers, host.paths, expect);
             out.no_int_min = int_min_ruled_out(footers, expect, stats_bad);
             try {
                 plan = cuplyr::parquet_host_plan(host, sources, footers);
@@ -1059,7 +1096,7 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                 throw HostPagesError{"", "", false};
             }
             auto how = options;
-            if (!factors.empty() && want_dictionaries(footers, factors, dictionary_rows)) cuplyr::parquet_output_dictionaries(how);
+            if (!factors.empty() && n_rows >= dictionary_rows && want_dictionaries(footers, factors)) cuplyr::parquet_output_dictionaries(how);
             out.table = cudf::io::read_parquet(std::move(sources), std::move(footers), how);
             out.host = cuplyr::parquet_host_done(plan);
             return out;
@@ -1089,8 +1126,9 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // `filters` the atoms of the pushed predicate (see filter_atoms()). Up to `host_threads` host
 // threads may decompress column chunks; `host_pages` says which: "rule", the ones estimated to be
 // faster there, "all", or "rewrite": all, and all text rewritten (parquet_host_pages.cpp). Factors come as
-// dictionaries only from `dictionary_rows` rows on. Flags for R
-// are attributes on the returned pointer: rows_read, row_groups_total,
+// dictionaries only from `dictionary_rows` rows on. `rows_wanted` (NULL: all) says which rows the read is for (WantedRows):
+// the row groups without any are left out, and the attributes `kept_from` and `kept_to` say which rows came. Without
+// these all rows did. Flags for R are attributes on the returned pointer: rows_read, row_groups_total,
 // row_groups_after_stats and row_groups_after_bloom (NA when that stage did not
 // run), host_chunks, host_text, dictionaries (factor columns that came as such), lossy, u64_over, dec_over, bad_factor.
 //
@@ -1100,7 +1138,7 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
 // [[Rcpp::export(rng = false)]]
 SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEXP levels, SEXP filters,
                       SEXP expect, SEXP expect_types, SEXP stats_bad, SEXP host_threads, SEXP host_pages,
-                      SEXP dictionary_rows) {
+                      SEXP dictionary_rows, SEXP rows_wanted = R_NilValue) {
     using namespace cuplyr;
     UnwindToken token;  // first: before any C++ object exists
     Rcpp::Shield<SEXP> out(new_gpu_table_xptr());
@@ -1122,6 +1160,8 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
     if (limit >= 0 && host.use == HostUse::Rule) host.use = HostUse::Needed;
     if (limit >= 0) host.rows = static_cast<int64_t>(limit);
     if (!Rf_isNull(columns)) host.columns = utf8_vector(columns);
+    std::unique_ptr<const WantedRows> want;
+    if (!Rf_isNull(rows_wanted)) want = std::make_unique<const WantedRows>(rows_wanted);
 
     ReadFilter filter;  // (it holds device memory: every argument is a C++ value by now)
     build_filter(atoms, filter);
@@ -1153,7 +1193,7 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         }
     }
 
-    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, min_rows);
+    FilesRead got = read_files(options, std::move(host), names, untrusted, factors, min_rows, want.get());
 
     const auto& info = got.table.metadata.schema_info;
     auto cols = got.table.tbl->release();
@@ -1209,6 +1249,16 @@ SEXP gpu_parquet_read(SEXP paths, SEXP columns, SEXP num_rows, SEXP targets, SEX
         };
         set("rows_read", Rf_ScalarReal(rows));
         for (const auto& c : counts) set(c.first, Rf_ScalarInteger(c.second));
+        for (int k = 0; k < 2 && got.by_group; ++k) {
+            const R_xlen_t n = static_cast<R_xlen_t>(got.kept.size());
+            SEXP v = PROTECT(Rf_allocVector(REALSXP, n));
+            for (R_xlen_t i = 0; i < n; ++i) {
+                const auto& r = got.kept[static_cast<size_t>(i)];
+                REAL(v)[i] = static_cast<double>(k == 0 ? r.from : r.to);
+            }
+            set(k == 0 ? "kept_from" : "kept_to", v);
+            UNPROTECT(1);
+        }
         for (const auto& f : flags) {
             const R_xlen_t n = static_cast<R_xlen_t>(f.second->size());
             if (n == 0) continue;

@@ -687,6 +687,48 @@ test_that("perf: parquet_read_duckdb", {
   }, calibration = "kernel")
 })
 
+# The first rows of the same file and collect(): single pages, decoded on the host (#412).
+test_that("perf: parquet_head", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  skip_if_not_installed("duckdb")
+  path <- withr::local_tempfile(fileext = ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb(shared_home = FALSE))
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  DBI::dbExecute(con, sprintf("
+    COPY (SELECT i::INTEGER AS id, (hash(i) %% 1000000)::INTEGER AS k, (hash(i + 1) %% 100000000) / 10000.0::DOUBLE AS x,
+                 sqrt(i) AS y, 'grp' || (hash(i + 2) %% 500) AS g, DATE '2020-01-01' + (hash(i + 3) %% 1500)::INTEGER AS day,
+                 hash(i + 4) %% 2 = 0 AS flag
+          FROM range(1000000) r(i)) TO '%s' (FORMAT parquet)", path))
+  g <- read_parquet_gpu(path, lazy = TRUE)
+  expect_identical(dim(collect(head(g, 10))), c(10L, 7L))
+  expect_identical(parquet_last_read()$route, "pages")
+
+  expect_no_perf_regression("parquet_head", function() {
+    collect(head(g, 10))
+  }, calibration = "kernel")
+})
+
+# Rows far apart in a file of cuplyr's own.
+test_that("perf: parquet_slice", {
+  skip_if_no_gpu()
+  skip_if_not(identical(Sys.getenv("CUPLYR_PERF"), "1"), "CUPLYR_PERF not set")
+  n <- 1e6L
+  set.seed(412)
+  path <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(data.frame(
+    id = seq_len(n), x = rnorm(n), k = sample.int(1000L, n, TRUE), s = sprintf("item %d", sample.int(n)))), path,
+    row_group_size = 100000)
+  g <- read_parquet_gpu(path, lazy = TRUE)
+  rows <- c(1, 250000, 500000, 750000, 1000000)
+  expect_identical(collect(slice(g, rows))$id, as.integer(rows))
+  expect_identical(parquet_last_read()$route, "pages")
+
+  expect_no_perf_regression("parquet_slice", function() {
+    collect(slice(g, rows))
+  }, calibration = "kernel")
+})
+
 # An eager read of text that is different in every row, as DuckDB writes it: one page of 122,880
 # strings per row group, which the host rewrites into small ones (#411).
 test_that("perf: parquet_read_text", {

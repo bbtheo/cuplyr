@@ -145,7 +145,9 @@ after a \code{min()}/\code{max()} typed a plan from its footer), \verb{_write} a
 A file with a page index whose pages don't fit their column chunk (its footer
 is intact) opens without an error and fails at the read with
 \code{cuplyr_error_parquet_invalid}, not when a lazy table is made. Only the
-columns that are read are held to this.
+columns that are read are held to this, and a read of a few rows (see Rows by
+position) may not look at the index at all: then it gives the rows, which are
+the right ones.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
 of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message; a sticky
@@ -202,7 +204,8 @@ after the read, unless a remaining condition holds a missing value (\code{NA}),
 reads no column or is not logical on its own: then the whole filter is
 applied after the read too.
 The answer is the same either way.
-\code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off.
+\code{options(cuplyr.parquet_pushdown = FALSE)} turns both pushdowns off, and the reading of
+single rows (below) too.
 A scan that one plan uses more than once (a table joined with itself) is
 read once for all its uses, so a \code{filter()} that only one use applies is
 applied after the read; when every use filters with conditions the reader
@@ -228,6 +231,27 @@ pushed, the read stops with an error of class
 Statistics that are consistent but false (bounds that aren't the real ones,
 or "all missing" with no bounds for a row group that holds values) can't be
 detected from the footer.
+}
+
+\subsection{Rows by position}{
+
+\code{head()}, \code{tail()}, \code{slice_head()}, \code{slice_tail()} and \code{slice()} read only the
+part of the files that holds their rows: single pages, which the CPU threads
+decode (see Decompression), or whole row groups, whichever is estimated to be
+faster. That goes for a number of rows or positive positions, on a scan or on
+\code{select()}, \code{rename()} and \code{mutate()} steps after it that look at one row at a
+time. The whole file is read after any other step, for \verb{prop =} or negative
+positions in \code{slice()}, when \code{slice()} names many rows all over the file, for a
+\code{mutate()} that runs on the CPU or can warn (\code{i + 1L} with an integer \code{i},
+\code{as.integer(x)}, \code{as.POSIXct()} on a date), and for a column whose read can warn
+(a DECIMAL, a nanosecond timestamp or an unsigned 64-bit integer). The rows are
+the same either way. \code{explain()} shows which rows a scan is asked for.
+
+What isn't read isn't checked. A damaged page is an error when one of its rows is
+needed. Otherwise it may go unnoticed, or be an error all the same when the read
+takes the whole row group it is in. A file of several that doesn't fit the others
+in a detail that only a read finds may go unnoticed too.
+\code{options(cuplyr.parquet_pushdown = FALSE)} always reads the whole file.
 }
 
 \subsection{Decompression}{

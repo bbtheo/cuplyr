@@ -86,8 +86,8 @@ gpu_parquet_probe <- function(paths) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_probe`, paths)
 }
 
-gpu_parquet_open <- function(paths_) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_open`, paths_)
+gpu_parquet_open <- function(paths_, keep = FALSE) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_open`, paths_, keep)
 }
 
 gpu_parquet_counts <- function(reset) {
@@ -102,8 +102,8 @@ gpu_parquet_host_simulate <- function(what) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_host_simulate`, what)
 }
 
-gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows)
+gpu_parquet_read <- function(paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows, rows_wanted = NULL) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read`, paths, columns, num_rows, targets, levels, filters, expect, expect_types, stats_bad, host_threads, host_pages, dictionary_rows, rows_wanted)
 }
 
 gpu_parquet_write <- function(xptr, names, path, compression, row_group_size, kv_keys, kv_vals, slice_bytes) {
@@ -352,6 +352,18 @@ parquet_footer_layout_cpp <- function(path) {
 
 file_cached_share <- function(path) {
     .Call(.cuplyr_native$`_cuplyr_file_cached_share`, path)
+}
+
+gpu_parquet_read_pages <- function(paths, rows, targets, levels, expect, expect_types, host_threads, always, walked = NULL) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read_pages`, paths, rows, targets, levels, expect, expect_types, host_threads, always, walked)
+}
+
+parquet_position_ranges <- function(positions, most_apart, most_unsorted) {
+    .Call(.cuplyr_native$`_cuplyr_parquet_position_ranges`, positions, most_apart, most_unsorted)
+}
+
+gpu_slice_ranges <- function(xptr, positions, from, to) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_slice_ranges`, xptr, positions, from, to)
 }
 
 roll_median_cpp <- function(x, n, na_rm) {
