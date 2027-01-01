@@ -727,7 +727,7 @@ List gpu_parquet_open(CharacterVector paths_, bool keep = false) {
 // What the reader has done since the last reset (the hooks of the footer tests):
 // footers parsed by the walk and by libcudf, zero-row reads, device reductions of the
 // INT_MIN check, reads that were given a file's page index alone, and what
-// parquet_host_pages.cpp counts.
+// parquet_host_pages.cpp and parquet_rows.cpp count.
 // [[Rcpp::export]]
 NumericVector gpu_parquet_counts(bool reset) {
     auto& c = cuplyr::parquet_counts();
@@ -736,9 +736,10 @@ NumericVector gpu_parquet_counts(bool reset) {
     };
     NumericVector out = NumericVector::create(take(c.walk), take(c.libcudf_footer), take(c.probe_read),
                                               take(c.int_min_reduce), take(c.page_index_only),
-                                              take(c.rule_header), take(c.read_ahead), take(c.pages_stopped));
+                                              take(c.rule_header), take(c.read_ahead), take(c.pages_stopped),
+                                              take(c.rows_header));
     out.names() = CharacterVector::create("walk", "libcudf_footer", "probe_read", "int_min_reduce",
-                                          "page_index_only", "rule_header", "read_ahead", "pages_stopped");
+                                          "page_index_only", "rule_header", "read_ahead", "pages_stopped", "rows_header");
     return out;
 }
 

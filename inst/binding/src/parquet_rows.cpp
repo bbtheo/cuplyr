@@ -588,15 +588,48 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     });
     if (!still) throw NotHere{};
     if (!unsaid.empty()) {
-        for (Task* const of : unsaid) {
-            const FooterChunk& c = *of->chunk;
-            Window w(reader, files[of->group->file], size_t(c.at + c.len));
+        const auto file_of = [&](const Task& t) -> const File& { return files[t.group->file]; };
+        const auto first_page = [&](const Task& t) {
+            Window w(reader, file_of(t), size_t(t.chunk->at + t.chunk->len));
             Page pg;
-            header_at(w, size_t(c.data_at), pg);
+            header_at(w, size_t(t.chunk->data_at), pg);
+            parquet_counts().rows_header.fetch_add(1, std::memory_order_relaxed);
+            return pg;
+        };
+        const auto set_pages = [&](Task* of, auto&& number) {
             for (Task* t = of; t < of + groups.size(); ++t) {
-                const double data = double(t->chunk->unc) * double(t->chunk->at + t->chunk->len - t->chunk->data_at) / double(t->chunk->len);
-                if (t->pages == 0) t->pages = std::max(1.0, data / std::max(1.0, double(pg.unc)));
+                if (t->chunk->pages == 0) t->pages = std::max(1.0, number(*t));
             }
+        };
+        // (Asked before a header is read, which brings in what follows it. And of the last column: the check of the file has
+        // read its first bytes, and with them the kernel took the first columns' too.)
+        const Task& last = *unsaid.back();
+        const bool away = unsaid.size() > 1 && reader.absent(file_of(last), size_t(last.chunk->data_at));
+        // A disk takes 0.05 ms for each of them. So the first page of the largest chunk speaks for all columns, by its rows,
+        // and if that is a no it stays at one.
+        const Task* const large = *std::max_element(unsaid.begin(), unsaid.end(),
+            [](const Task* a, const Task* b) { return a->chunk->unc < b->chunk->unc; });
+        const Page of_large = first_page(*large);
+        if (unsaid.size() > 1) {
+            const double rows = std::max(1.0, double(of_large.values));
+            for (Task* const of : unsaid) set_pages(of, [&](const Task& t) { return double(t.group->rows) / rows; });
+            work = pages_ms(), room = spare();
+            if (work > room) throw NotHere{};
+        }
+        // Else the disk is asked for the others before the first of them is waited for.
+        if (away) {
+            for (const Task* const of : unsaid) {
+                if (of == large) continue;
+                reader.prefetch(file_of(*of), size_t(of->chunk->data_at), kWindow);
+                parquet_counts().read_ahead.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        for (Task* const of : unsaid) {
+            const double unc = std::max(1.0, double((of == large ? of_large : first_page(*of)).unc));
+            set_pages(of, [&](const Task& t) {
+                const FooterChunk& c = *t.chunk;
+                return double(c.unc) * double(c.at + c.len - c.data_at) / double(c.len) / unc;
+            });
         }
         work = pages_ms(), room = spare();
     }

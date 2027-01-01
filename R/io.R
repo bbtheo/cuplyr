@@ -176,7 +176,7 @@ parquet_footer_walk <- function(on) {
 
 # Test hook: what the reader has done since the last reset, a named numeric vector
 # (walk, libcudf_footer, probe_read, int_min_reduce, page_index_only, rule_header,
-# read_ahead, pages_stopped: see ParquetCounts in parquet_footer.hpp). `reset = TRUE`
+# read_ahead, pages_stopped, rows_header: see ParquetCounts in parquet_footer.hpp). `reset = TRUE`
 # returns the counts so far and sets them to 0.
 parquet_footer_counts <- function(reset = FALSE) {
   gpu_parquet_counts(isTRUE(reset))

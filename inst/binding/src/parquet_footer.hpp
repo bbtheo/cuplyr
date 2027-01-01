@@ -94,8 +94,9 @@ struct ParquetCounts {
     std::atomic<uint64_t> page_index_only{0}; // reads that got a file's page index alone
     std::atomic<uint64_t> rule_header{0};     // page headers read to choose between host and GPU
     std::atomic<uint64_t> read_ahead{0};      // column chunks of cold files asked for ahead of the read (by position: runs of
-                                              // chunks that touch)
+                                              // chunks that touch, and page headers)
     std::atomic<uint64_t> pages_stopped{0};   // pages at which rows by position turned out to be more work than their row groups
+    std::atomic<uint64_t> rows_header{0};     // page headers read to choose between the pages and the row groups of such rows
 };
 ParquetCounts& parquet_counts();
 

@@ -73,6 +73,13 @@ pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity) {
   }
   list(bytes = c(head[[2L]], body), rows = length(x), enc = enc, unc = length(head[[2L]]) + unc)
 }
+pw_gzip <- function(b) {
+  to <- withr::local_tempfile()
+  con <- gzfile(to, "wb")
+  writeBin(b, con)
+  close(con)
+  readBin(to, raw(), file.size(to))
+}
 pw_dictionary <- function(values, n) {
   size <- pw_int(length(values))
   head <- pw_struct(`1` = pw_int(2), `2` = size, `3` = size, `7` = pw_struct(`1` = pw_int(n), `2` = pw_int(0)))
@@ -568,20 +575,13 @@ test_that("the first rows of a factor of very many levels don't come from pages"
 
 test_that("pages that turn out larger than the footer suggests are left for the row groups", {
   skip_if_no_gpu()
-  gz <- function(b) {
-    to <- withr::local_tempfile()
-    con <- gzfile(to, "wb")
-    writeBin(b, con)
-    close(con)
-    readBin(to, raw(), file.size(to))
-  }
   set.seed(412)
   x <- round(rnorm(500000), 2)
   # 25 pages, or the first of them and one with all the others' rows: the first page is all that is known of their sizes
   file <- function(ends) {
     pages <- Map(function(from, to) {
       v <- x[from:to]
-      pw_page(v, 0, writeBin(v, raw(), endian = "little"), pack = gz)
+      pw_page(v, 0, writeBin(v, raw(), endian = "little"), pack = pw_gzip)
     }, c(1, head(ends, -1) + 1), ends)
     pw_write(list(x = list(type = 5, pages = pages)), codec = 2, envir = parent.frame())
   }
@@ -609,6 +609,43 @@ test_that("pages that turn out larger than the footer suggests are left for the 
   parquet_footer_counts(reset = TRUE)
   expect_identical(pw_run(uneven, query, "pages"), list(data = want, route = "pages", rows_read = 3))
   expect_identical(parquet_footer_counts()[["pages_stopped"]], 0)
+})
+
+test_that("a footer without page counts costs one page header, and one per column only if the pages may do", {
+  skip_if_no_gpu()
+  # 30 columns of 20,000 rows, in one page each or in ten. (DuckDB 1.x and others leave the counts out too.)
+  n <- 20000L
+  set.seed(412)
+  d <- as.data.frame(lapply(setNames(1:30, sprintf("x%02d", 1:30)), function(j) round(rnorm(n), 2)))
+  file <- function(rows) {
+    from <- seq(1, n, rows)
+    pw_write(lapply(d, function(x) {
+      list(type = 5, pages = lapply(from, function(k) {
+        v <- x[k:(k + rows - 1)]
+        pw_page(v, 0, writeBin(v, raw(), endian = "little"), pack = pw_gzip)
+      }))
+    }), codec = 2, envir = parent.frame())
+  }
+  dir <- ph_disk_dir()
+  file.copy(c(file(n), file(n / 10)), file.path(dir, c("one", "ten")))
+  expect_false(any(startsWith(names(ph_places(readBin(file.path(dir, "ten"), raw(), 1e8))), "page_count")))
+  # (one thread: with more of them the pages would do for both)
+  withr::local_options(cuplyr.parquet_host_threads = 1)
+  for (cold in c(TRUE, FALSE)) {
+    for (what in c("one", "ten")) {
+      info <- paste(what, cold)
+      f <- file.path(dir, what)
+      if (cold && !ph_evict(f)) skip("the file couldn't be dropped from the page cache")
+      parquet_footer_counts(reset = TRUE)
+      got <- pw_run(f, function(x) tail(x, 3), "rule")
+      counts <- parquet_footer_counts()
+      expect_identical(got$data, `rownames<-`(tail(d, 3), NULL), info = info)
+      expect_identical(got$route == "pages", what == "ten", info = info)
+      expect_identical(counts[["rows_header"]], if (what == "ten") 30 else 1, info = info)
+      # the disk is asked for the other 29 before the next one is waited for (and then for the chunks)
+      if (what == "ten") expect_identical(counts[["read_ahead"]] >= 29, cold, info = info)
+    }
+  }
 })
 
 test_that("a footer that only differs in what it says isn't taken for the one that was checked", {
