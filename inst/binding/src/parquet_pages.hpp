@@ -35,6 +35,7 @@ struct Page {
     // As the header says it, whatever that is; -1: it doesn't. (For the text pages that are rewritten.)
     int64_t enc = -1, def_enc = -1, rep_enc = -1, nulls = -1, rows = -1, strings = -1;
     size_t def = 0;      // the bytes of a v2 page's definition levels, the last of `raw`
+    size_t split_at = 0; // where `head` has the one byte that says BYTE_STREAM_SPLIT; 0: it has none
     std::vector<uint8_t> head;  // the header of the same page, uncompressed
 };
 
@@ -100,6 +101,10 @@ struct Thrift {
     }
 };
 
+inline uint32_t load32(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
 inline void put_varint(std::vector<uint8_t>& o, uint64_t v) {
     while (v > 0x7F) {
         o.push_back(uint8_t(v) | 0x80);
@@ -108,6 +113,7 @@ inline void put_varint(std::vector<uint8_t>& o, uint64_t v) {
     o.push_back(uint8_t(v));
 }
 
+constexpr uint8_t kSplitByte = 0x12;  // the encoding BYTE_STREAM_SPLIT (9) in a page header; PLAIN is 0
 constexpr size_t kLongestHeader = size_t(1) << 24;  // (statistics can be long)
 
 // Parses the header at `p` and builds the one of the uncompressed page: the same page type and
@@ -124,7 +130,7 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     pg.packed = true;
     pg.enc = pg.def_enc = pg.rep_enc = pg.nulls = pg.rows = -1;
     int64_t sub = 0;  // the field of the page's own struct: 5 a data page, 7 a dictionary, 8 a v2 data page
-    size_t sub_at = 0, sub_end = 0;
+    size_t sub_at = 0, sub_end = 0, enc_at = 0;  // (the last: of the encoding, when it is one byte)
     const auto is = [](bool ok) {
         if (!ok) throw PageError{"a field of the wrong type in a page header"};
     };
@@ -147,10 +153,12 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
                 return true;
             }
             is(w == 5);
+            const size_t at = t.pos;
             if (f == 1) values = t.whole();
             else if (id != 8) (f == 2 ? pg.enc : f == 3 ? pg.def_enc : pg.rep_enc) = t.zigzag();
             else if (f == 4) pg.enc = t.zigzag();
             else (f == 2 ? pg.nulls : f == 3 ? pg.rows : f == 5 ? def : rep) = t.whole();
+            if (f == (id == 8 ? 4 : 2)) enc_at = t.pos == at + 1 ? at : 0;
             return true;
         });
         sub_end = t.pos;
@@ -178,16 +186,59 @@ inline size_t parse_page_header(const uint8_t* p, size_t n, Page& pg) {
     i32(unc);
     i32(unc);
     h.push_back(uint8_t((sub - 3) << 4 | 12));
+    pg.split_at = sub != 7 && enc_at > 0 && p[enc_at] == kSplitByte ? h.size() + (enc_at - sub_at) : 0;
     h.insert(h.end(), p + sub_at, p + sub_end);
     h.push_back(0);
     return t.pos;
 }
 
-// ---------------------------------------------------------------- pages of several gzip members
+// ---------------------------------------------------------------- pages without a value
 
-inline uint32_t load32(const uint8_t* p) {
-    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+// Do the `n` bytes at `p`, the definition levels of a flat column (0 or 1, RLE / bit-packed hybrid), say of each of
+// `rows` rows that it is missing, and is there nothing after them? False for anything that isn't quite right.
+inline bool all_missing(const uint8_t* p, size_t n, uint64_t rows) {
+    const uint8_t* const end = p + n;
+    if (rows == 0) return false;
+    while (rows > 0) {
+        uint64_t run = 0;
+        for (int shift = 0;; shift += 7) {
+            if (p == end || shift > 28) return false;
+            run |= uint64_t(*p & 0x7F) << shift;
+            if (!(*p++ & 0x80)) break;
+        }
+        const bool bits = run & 1;
+        run >>= 1;
+        const size_t room = size_t(end - p);
+        // (bit-packed: bytes of eight levels; the padding after the last row may be left out)
+        const size_t bytes = bits ? size_t(std::min<uint64_t>(run, room)) : 1;
+        const uint64_t levels = bits ? uint64_t(bytes) * 8 : run;
+        if (levels == 0 || bytes > room || levels > (bits ? (rows + 7) / 8 * 8 : rows)) return false;
+        if (std::any_of(p, p + bytes, [](uint8_t b) { return b != 0; })) return false;
+        p += bytes;
+        rows -= std::min(rows, levels);
+    }
+    return p == end;
 }
+
+// May a data page of a flat column that can hold nulls be one of BYTE_STREAM_SPLIT without a value? By its header:
+// there is room for the levels only.
+inline bool seems_empty(const Page& pg) {
+    if (pg.split_at == 0 || pg.values == 0) return false;
+    if (pg.kind == 8) return pg.unc == pg.raw;
+    // (bit-packed levels, with their length and the headers of their runs)
+    const size_t rows = size_t(pg.values);
+    return pg.unc <= 4 + rows / 8 + rows / 256 + 16;
+}
+
+// Is it one? `p` is the page, `pg.unc` bytes, decompressed.
+inline bool is_empty(const Page& pg, const uint8_t* p) {
+    if (!seems_empty(pg)) return false;
+    const uint64_t rows = uint64_t(pg.values);
+    if (pg.kind == 8) return pg.raw == pg.def && pg.rows == pg.values && pg.nulls == pg.values && all_missing(p, pg.def, rows);
+    return pg.def_enc == 3 && pg.unc >= 4 && load32(p) == pg.unc - 4 && all_missing(p + 4, pg.unc - 4, rows);
+}
+
+// ---------------------------------------------------------------- pages of several gzip members
 
 constexpr size_t kGzipLeast = 18;   // a member's header and trailer
 constexpr size_t kGzipFront = 512;  // how far a second member is looked for
