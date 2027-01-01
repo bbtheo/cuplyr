@@ -1052,9 +1052,10 @@ struct FilesRead {
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
 // that the host can't decompress. When libcudf refuses a BYTE_STREAM_SPLIT page, all is read once more as it was, but
-// with HostRequest::split. `factors` are the text columns that may come back as dictionaries, which
-// they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
-// has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
+// with HostRequest::split, and if it refuses one again, without the filter.
+// `factors` are the text columns that may come back as dictionaries, which they do if want_dictionaries() says so
+// of the footers as the plan leaves them: text that the host rewrites has no dictionary there, and is faster
+// without. And only when the files have `dictionary_rows` rows together
 // (with fewer, the strings are faster for many factors or many files): all rows of the files that are read, also when
 // only some of their row groups are. With `want` those are the files that hold its rows.
 //
@@ -1120,9 +1121,10 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
             host.use = host.use == HostUse::Needed ? HostUse::Alone : HostUse::Needed;
         } catch (const std::exception& e) {
             const bool split = split_error(e.what());
-            if (split && !host.split && host.use != HostUse::Alone) {  // (once)
+            // (each time `split` turns on or the filter goes, so this ends)
+            if (split && host.use != HostUse::Alone && (!host.split || !host.filter.empty())) {
+                if (host.split) host.filter.clear();  // (the page may be in a row group that it rules out and libcudf reads)
                 host.split = true;
-                host.filter.clear();  // (the page may be in a row group that it rules out and libcudf reads)
                 continue;
             }
             if (!plan.taken || host.use == HostUse::Needed) {  // (the host had no part in it, or had to)

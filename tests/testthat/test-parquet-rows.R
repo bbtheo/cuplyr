@@ -180,7 +180,7 @@ test_that("every kind of page gives its rows, wherever they are in it", {
 
 # The column chunks that go through the host for a BYTE_STREAM_SPLIT page without a value: none where libcudf reads it.
 pw_split_chunks <- function(n) {
-  if (grepl("^26[.]1[02][.]", cuplyr_build_versions()[["libcudf"]])) as.integer(n) else 0L
+  if (grepl("^26[.](06|08|10|12)[.]", cuplyr_build_versions()[["libcudf"]])) as.integer(n) else 0L
 }
 
 test_that("BYTE_STREAM_SPLIT pages without a value are read, however their levels say so", {

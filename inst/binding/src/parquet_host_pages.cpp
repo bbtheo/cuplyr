@@ -16,7 +16,7 @@
 // left to libcudf are read here too, and PageLook goes over their pages while the bytes pass. When it finds
 // such a page, the read starts again with that chunk made here.
 //
-// libcudf 26.10 and 26.12 take a page of the encoding BYTE_STREAM_SPLIT in which every value is missing for a damaged
+// libcudf 26.06 to 26.12 take a page of the encoding BYTE_STREAM_SPLIT in which every value is missing for a damaged
 // one (#414; NVIDIA/cudf#25372, mended in 27.02). Such a page has no value bytes, and would have none in PLAIN. So when
 // a read fails on one it starts again with HostRequest::split: the chunks that may have such a page are made here too.
 // The new header says PLAIN once the page's levels have said that nothing is there. (All of this can go when libcudf
