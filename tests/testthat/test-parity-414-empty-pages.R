@@ -1,7 +1,7 @@
 # #414: parquet pages of the encoding BYTE_STREAM_SPLIT in which every value is missing.
 #
 # DuckDB writes doubles and floats that way with PARQUET_VERSION V2, and one page per column and row group; arrow
-# does when it is asked to, for numbers, decimals, dates and times, and with many pages per row group. libcudf 26.10 and
+# does when it is asked to, for numbers, decimals, dates and times, and with many pages per row group. libcudf 26.06 to
 # 26.12 take such a page for a damaged one (NVIDIA/cudf#25372, mended in 27.02), and the whole read failed.
 #
 # Fixtures:
@@ -163,7 +163,7 @@ test_that("a filter that can't leave row groups out reads the pages in all of th
 
 test_that("only column chunks with such a page go through the host for it", {
   skip_if_no_gpu()
-  skip_if(!grepl("^26[.]1[02][.]", cuplyr_build_versions()[["libcudf"]]), "this libcudf reads such pages itself")
+  skip_if(!grepl("^26[.](06|08|10|12)[.]", cuplyr_build_versions()[["libcudf"]]), "this libcudf reads such pages itself")
   # with the option at 0 the host takes what it has to
   chunks <- function(name, ...) ph_read(ph_file(name), threads = 0, ...)$chunks
   expect_identical(chunks("duckdb_v2_empty_group", columns = "z"), 0L)
