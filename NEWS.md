@@ -1,880 +1,302 @@
 # cuplyr (development version)
 
+cuplyr now installs without a compiler. Its GPU code is a separate library that
+you get with `cuplyr_install()`, as a download or built on your machine. Run
+that once after you upgrade, unless you use the conda package. New is
+`read_csv_gpu()`, which reads CSV files on the GPU. Reading parquet files and
+moving data between R and the GPU got faster. An upgrade can break a script that
+calls `cuplyr::bind_rows()` or `install_cuplyr()`, or that relies on a result
+that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
+
 ## Breaking changes
 
-* `bind_rows()` and `bind_cols()` are no longer exported, so loading
-  cuplyr after dplyr no longer masks dplyr's two functions, and
-  `cuplyr::bind_rows()` / `cuplyr::bind_cols()` no longer exist. Write
-  `dplyr::bind_rows()` / `dplyr::bind_cols()` (or attach dplyr): they bind a
-  `tbl_gpu` on the GPU as before. `rbind()` and `cbind()` on a `tbl_gpu` still
-  work. Binds of plain data frames are now dplyr's alone, so every
-  `.name_repair` dplyr accepts works. ``?`tbl_gpu-rbind` `` holds what the two help
-  pages said about binding a `tbl_gpu`. `?roll` now states that RcppRoll also
-  exports `roll_mean()` and the like with different defaults, and says to write
-  `cuplyr::roll_mean()` to be sure (#304).
+* `bind_rows()` and `bind_cols()` are no longer exported, so loading cuplyr
+  after dplyr no longer masks dplyr's functions. Replace `cuplyr::bind_rows()`
+  and `cuplyr::bind_cols()` with `dplyr::bind_rows()` and `dplyr::bind_cols()`.
+  They bind GPU tables on the GPU as before, and so do `rbind()` and `cbind()`
+  (#304).
 
-* The C++ is no longer compiled when the package is installed. The package is
-  pure R (`NeedsCompilation: no`, so it installs without a compiler, CUDA or
-  libcudf), and the GPU code is a separate library, `cuplyr.so`, built from
-  `inst/binding/` and loaded at the first GPU call (#180). Without it the package
-  still loads and `has_gpu()` is `FALSE`, and a call that needs the GPU says
-  that the binding is missing and what to do. For development, `CUPLYR_BINDING`
-  names the library to load, and a library whose routines don't match the
-  package's list of them is refused with the differing routines named. `pixi
-  run install` still works (#178).
+* Installing cuplyr no longer compiles or includes its GPU code. That code is
+  now a separate library, the GPU binding, which you get with `cuplyr_install()`
+  or as part of the conda package. Without it the package still loads,
+  `has_gpu()` is `FALSE`, and a call that needs the GPU stops with an error that
+  says what to do (#178, #180).
 
-* cuplyr now requires dplyr 1.2.0 or later, the release that added
-  `filter_out()` (#76).
+* cuplyr needs dplyr 1.2.0 or later (#76).
 
-* `install_cuplyr()` is defunct in 0.3.0: it stays exported with its arguments
-  and stops at once with an error, whatever they are (`dry_run = TRUE`
-  included), instead of installing packages, renaming CUDA stub libraries in
-  a conda environment, writing the loader configuration under `/etc` or
-  running `R CMD INSTALL`. Use `install.packages("cuplyr")` and then
-  `cuplyr_install()`. The `method` and `configure_args` arguments are replaced
-  by `cuplyr_install(source = TRUE, prefix = ...)`; `repo` and `ref` have no
-  counterpart: install the version of the package you want and run
-  `cuplyr_install()` (#184, #280).
+* `install_cuplyr()`, `detect_environment()` and `diagnose_loader()` are defunct
+  and stop with an error, and `install.sh` no longer installs anything. Use
+  `install.packages("cuplyr")` and then `cuplyr_install()`, or
+  `cuplyr_install(source = TRUE, prefix = ...)` in place of the `method` and
+  `configure_args` arguments; for `repo` and `ref`, install the version of the
+  package you want first. `cuplyr_backend_info()` replaces `diagnose_loader()`,
+  and `detect_environment()` has no replacement (#184, #280).
 
-* `detect_environment()` and `diagnose_loader()` are defunct in 0.3.0: they
-  stay exported and stop with an error. `diagnose_loader()` is replaced by
-  `cuplyr_backend_info()` (it did not see a source build, the downloaded
-  runtime or `CUPLYR_BINDING`); `detect_environment()` has no replacement
-  (#184, #280).
+* `infer_schema()` is deprecated and will be removed in a later release. To see
+  a table's columns and types, use `names()` or `glimpse()` (#172).
 
-* `install.sh` no longer installs anything: it prints a notice on stderr that
-  names `install.packages("cuplyr")` and `cuplyr_install()`, and exits with
-  status 1, whatever its arguments and also when piped into `bash`. It is not
-  part of the built package. `verify_installation()` no longer sets
-  `LD_LIBRARY_PATH` on Colab and cloud GPUs, which had no effect after the
-  process started, and `check_deps()` and `verify_installation()` point to
-  `?cuplyr_install` (#184, #280).
+* `year()`, `month()`, `yday()` and `wday()` from lubridate return doubles on a
+  GPU table instead of integers, as they do in lubridate. `second()` returns a
+  double that keeps the fraction, `59.25` and not `59L`. Wrap the call in
+  `as.integer()` if you need an integer (#74, #197).
 
-* `infer_schema()` is deprecated. It reads a table's internal query plan and
-  was not meant to be exported; it still works, with a deprecation warning,
-  and will be removed in a later release. To see a table's columns and types
-  use `names()` or `glimpse()` (#172).
+* `roll_min()` and `roll_max()` return the type of their input, such as an
+  integer or a `Date`, where the type used to depend on where the call ran. On
+  the GPU, data.table's `frollmin()` and `frollmax()` return a double, as in
+  data.table, and with `na.rm = TRUE` they give `Inf` or `-Inf` for a full
+  window of missing values. `?roll` has the types and the differences that
+  remain (#171).
 
-* lubridate's `year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now
-  return doubles, as lubridate does, instead of integers (#74).
-
-* `second()` from lubridate on a POSIXct column gives lubridate's value: a
-  double that keeps the fractional seconds (`59.25`, not `59L`), also before
-  1970; on a Date it is a double `0` (#197).
-
-* `roll_min()` and `roll_max()` return the type of their input (integer,
-  logical, double, `Date`, `POSIXct` with its time zone, or an exact
-  `integer64`) on a plain vector, on the GPU and in a `mutate()` that runs on
-  the CPU; the type used to depend on where the call ran. data.table's
-  `frollmin()` and `frollmax()` return a double on the GPU, as data.table does,
-  and with `na.rm = TRUE` give `Inf` or `-Inf` for a complete window of only
-  missing values; without `na.rm` they read `NaN` as missing, where data.table
-  keeps it (#171).
-
-* `case_when()` with a bare `NA` or other one-value condition (`NA ~ x`,
-  `TRUE ~ x`) now gives dplyr's result and its size-1 deprecation warning,
-  and a condition that isn't logical gives dplyr's error. `if_else()`,
-  `case_when()` and `coalesce()` values that can't be combined (a character
-  with a number, ...) give vctrs' own error (same class, message and call),
-  eager and lazy. Before, a bare `NA` condition, a non-logical condition and
-  values that can't be combined gave cuplyr's own errors, and other one-value
-  conditions ran without dplyr's warning. A `case_when()` whose conditions all
-  have one value and whose `.default` is column-sized (a grouped
-  `case_when(n() == 1 ~ "single", .default = a)`) gives dplyr's recycling
-  error where it used to return a value (#140).
+* `if_else()`, `case_when()` and `coalesce()` give dplyr's own error for values
+  that can't be combined, such as a character and a number. `case_when()` also
+  follows dplyr for conditions of one value: `NA ~ x` works, and a call with
+  only such conditions and a column as `.default` is an error where it used to
+  return a value. Write `if (n() == 1) "single" else a` instead of
+  `case_when(n() == 1 ~ "single", .default = a)` (#140).
 
 * `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
-  dplyr's error, when the verb is called, for a constant `default`, `y` or
-  replacement value that vctrs can't cast to the type of `x`: a lossy cast
-  (`lag(i, default = 0.5)` on an integer, `na_if(l, 2)` on a logical) is no
-  longer truncated, and an incompatible type (a string default for a number)
-  gets the same treatment. A double column into an integer or logical `x`,
-  and an integer column into a logical one, run on the CPU, where the cast
-  depends on the data. Casts without loss
-  (`lag(i, default = 2)`, `na_if(x, 2L)`, `lag(i, default = TRUE)`) stay on the
-  GPU (#272).
+  dplyr's error for a constant that doesn't fit the type of `x`. `lag(i, default
+  = 0.5)` on an integer column used to cut the default to a whole number. Write
+  `lag(as.double(i), default = 0.5)` to keep it (#272).
 
-* `bind_rows()` and the set operations (`union()`, `union_all()`, `intersect()`,
-  `setdiff()`, `symdiff()`, `setequal()`) on a factor with no levels, such as
-  `factor(NA)`, next to a factor with levels no longer fail with a CUDA
-  illegal-address error that leaves the GPU unusable for the session; the
-  factor's rows come back `NA`, as in dplyr. Remapping factor codes onto a new
-  level set (including in `group_trim()`) is bounds-checked, so a code outside
-  the levels gives `NA`. Two ordered factors with different levels, and a plain
-  factor next to an ordered one, now raise dplyr's incompatible-type error
-  instead of being combined (#269).
+* `bind_rows()` and the set operations, such as `union()`, give dplyr's error
+  for two ordered factors with different levels, or an ordered factor and a
+  plain one. They used to combine them; convert the columns with
+  `as.character()` first. A factor with no levels, such as `factor(NA)`, next to
+  one with levels no longer makes the GPU unusable for the session (#269).
 
-* `tbl_gpu()`, `as_tbl_gpu()`, `collect()` and `compute()` on a `tbl_gpu` stop
-  with an error naming the call when given an argument they don't know
-  (`tbl_gpu(df, lazzy = FALSE)`, `compute(x, nme = "a")`); `compute(name = )` is
-  still accepted. For an unnamed argument to `tbl_gpu()` or `as_tbl_gpu()`
-  (`tbl_gpu(df, FALSE)`) the error says that `lazy` has to be named (#286).
+* `tbl_gpu()`, `as_tbl_gpu()`, `collect()` and `compute()` stop on an argument
+  they don't know, such as a misspelled `lazzy = FALSE`. `lazy` has to be named:
+  write `tbl_gpu(df, lazy = FALSE)`, not `tbl_gpu(df, FALSE)` (#286).
 
-* tidyr verbs (`pivot_longer()`, `pivot_wider()`, `drop_na()`, `fill()`,
-  `unite()`, `separate()`, `complete()`, `expand()`, `nest()`, `uncount()`,
-  `gather()`, `spread()`, `unnest()` with `cols`, and the others that dispatch
-  on the data) on a `tbl_gpu` now stop with a `cuplyr_error_unsupported_tidyr`
-  error that says to `collect()` first. Where a dplyr verb does the same job
-  on the GPU, the message names it. Before, they failed with "no applicable
-  method", and `tidyr::replace_na()` returned the table unchanged. tidyr is a
-  suggested package (#305).
+* `pivot_longer()`, `drop_na()` and the other tidyr verbs stop on a GPU table
+  with an error that says to `collect()` first, or names the dplyr verb that
+  does the job on the GPU. Most of them already failed, but `replace_na()`
+  returned the table unchanged (#305).
 
-* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now
-  stop with a `cuplyr_error_unsupported_base` error and a hint, where they ran
-  on the table's internal fields and answered wrongly. `summary()` collects the
-  table once and returns the summary of the result (#284).
+* `duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a GPU table stop
+  with an error and a hint, where they used to give wrong answers. Use
+  `distinct()`, `pull()` or `glimpse()`, or `collect()` first. `summary()` now
+  collects the table and summarises the result (#284).
 
 ## Installation and requirements
 
-* `cuplyr_install()` is the installer for the runtime that cuplyr will run on
-  without conda or a compiler. It downloads the RAPIDS and CUDA libraries (the
-  PyPI wheels pinned in the package's lockfiles) and a prebuilt binding,
-  checks every file against its pinned size and sha256, relinks the libraries
-  with patchelf and test-loads them in a separate R process before they count
-  as installed. An interrupted or failed install leaves nothing behind that
-  does, and two installs at once wait for each other. It installs into
-  `CUPLYR_CACHE_DIR` (default `tools::R_user_dir("cuplyr", "cache")`), can
-  fetch from a `https://` or `file://` mirror (`CUPLYR_BACKEND_MIRROR`), and
-  downloads only when you call it, never when cuplyr is loaded, installed or
-  checked. `cuplyr_backend_info()` shows what is pinned and installed,
-  `cuplyr_runtime_audit()` re-checks the installed files against the
-  inventory written at install time, and `cuplyr_cache_clean()` removes what
-  no cuplyr installation uses. The release workflow builds the bindings and
-  drafts their release (#181), but nothing is published yet, so until it is,
-  `cuplyr_install()` stops at "no prebuilt cuplyr binding is published" and
-  points to `cuplyr_install(source = TRUE)` (#179).
+* `cuplyr_install()` sets up what cuplyr needs to use the GPU, apart from the
+  NVIDIA driver, without conda or a compiler. It downloads the RAPIDS and CUDA
+  libraries and a prebuilt binding (about 435 MB) into your cache directory, and
+  only when you call it. Prebuilt bindings exist for some R versions and
+  systems, and `cuplyr_backend_info()$binding_available` says whether there is
+  one for yours (#179, #181, #309, #310, #313).
 
-* `cuplyr_install(source = TRUE, prefix = )` builds the GPU binding on your
-  machine from the sources that ship with cuplyr, against the RAPIDS headers
-  and libraries of a conda or pixi environment (`prefix`, by default the
-  active conda environment). It needs a compiler and `make` and downloads
-  nothing, so it is the way to use cuplyr with an R version or Linux platform
-  that has no prebuilt binding. The build is checked like a download (a test
-  load in a separate R process and the routines against what cuplyr expects),
-  kept in the cache, and loaded after a binding shipped in the package and
-  before the managed runtime (`cuplyr_backend_info()$binding_source` is
-  `"source"`; `source_build_path` and `source_build_prefix` say where it is
-  and what it was built against). `cuplyr_cache_clean()` removes builds for
-  sources no installed cuplyr has, also on a platform with no managed runtime.
-  The conda package's test now checks that the package loads its own binding
-  (#183).
+* `cuplyr_install(source = TRUE, prefix = )` builds the binding on your machine,
+  for an R version or Linux system without a prebuilt one. It needs a conda or
+  pixi environment with RAPIDS 26.02 or later, a C++ compiler, `make` and the
+  CUDA compiler. Unlike the build in 0.2.0, it writes nothing into the RAPIDS
+  environment (#183, #280, #306, #309, #334, #373).
 
-* `cuplyr_backend_info()` and `has_gpu()`: cuplyr now loads its GPU backend
-  on first use, not when the package loads. The first call that needs the GPU
-  (`library(cuplyr)` is one) loads the first complete binding of
-  `CUPLYR_BINDING`, the one shipped in the package, or the managed runtime
-  that `cuplyr_install()` installed; loading the package itself loads no
-  native code and creates nothing. Each way it can fail is an error that
-  names the fix: the runtime is not installed (run `cuplyr_install()`, with
-  the download size), no binding for this R version or platform, no NVIDIA
-  driver or one too old for CUDA 13 (with the CUDA version it supports), a
-  damaged file (`cuplyr_runtime_audit()`, then `cuplyr_install(reinstall =
-  TRUE)`), a system library older than the binding needs, or another libcudf
-  in the process. `has_gpu()` is `FALSE` without a message in each case, and a
-  runtime installed during the session is found by the next call.
-  `cuplyr_backend_info()` reports `binding_source` and `binding_error`, and
-  `check_deps()`, `verify_installation()` and `diagnostics()` say which
-  binding was chosen and why; on the managed runtime they give its libcudf
-  version, and `check_deps()` asks for a CUDA toolkit only when a build from
-  source needs one. Without a backend, `show_gpu()` and `gpu_details()`
-  (`backend_error`) give the loader's reason (#180).
+* `cuplyr_backend_info()` shows which binding is in use, or why none is. cuplyr
+  loads the binding at the first call that needs the GPU, `library(cuplyr)`
+  included, and if that fails, the error says how to fix it.
+  `cuplyr_runtime_audit()` checks the installed files, and
+  `cuplyr_cache_clean()` removes those that no installed cuplyr uses (#179,
+  #180, #310, #358).
 
-* New article `vignette("installation")`: the requirements, `install.packages()`
-  followed by `cuplyr_install()`, the cache and mirror settings, managing the
-  runtime, the conda and source-build alternatives, and what each loader error
-  means. The README and the getting-started vignette now lead with the same
-  route (#184).
+* `check_deps()` reports only what applies to your setup. On a machine with no
+  binding it points to `cuplyr_install()` and doesn't also fail the CUDA toolkit
+  and RAPIDS. With `source = TRUE` it checks what a source build needs, and with
+  `verbose = TRUE` it prints what it looked at (#252, #374).
 
-* The installation docs start with the route that works for the development
-  version, as commands (a RAPIDS environment, then `pak::pak("bbtheo/cuplyr")`
-  and `cuplyr_install(source = TRUE, prefix = ...)`), and say how to tell
-  whether a binding is published (`cuplyr_backend_info()$binding_available`).
-  They state the libcudf and CUDA toolkit floors of a source build, the disk
-  the runtime takes and how to remove it, that an R upgrade needs
-  `cuplyr_install()` again, and that downloads follow R's proxy settings.
-  `?verify_installation` describes the round trip it runs, and
-  `?cuplyr_backend_info` and `?has_gpu` tell attaching cuplyr from loading its
-  namespace. The site's "Get started" link has a target (#306).
-
-* `cuplyr_install()` stops before it downloads anything on an R built without
-  `--enable-R-shlib` (no `libR.so`, which the prebuilt binding links to), and
-  names the source build as the way out. A binding that fails to load on
-  `libR.so` is a `cuplyr_error_backend_platform` error that gives the same
-  cause and the way out for where that binding came from. The
-  refusal of a GPU below compute capability 7.5 says its floor once and names
-  the downloaded runtime only when that is what is loaded (#310).
-
-* `cuplyr_install()` warns before it downloads anything when no NVIDIA driver
-  is found or the driver is older than the runtime needs (the install goes on),
-  and stops before the download when the cache is on a `noexec` filesystem.
-  Before R 4.5 it checks glibc and the published bindings before it asks to
-  install digest. The driver is also found through `nvidia-smi` where the
-  kernel module has no report (WSL2), on the `PATH` or in `/usr/lib/wsl/lib`.
-  Loading refuses a GPU below compute capability 7.5, the supported minimum (a
-  binding built from source against CUDA 12 is not refused on a Volta GPU, but
-  it is untested there), and a binding built from other sources than the
-  package's, and names a `noexec` cache as such instead of calling the runtime
-  damaged; an interactive session is told when the downloaded or source-built
-  runtime loads. A failed source build's log stays in the cache as
-  `source-build-failed.log` (#309).
-
-* `check_deps(verbose = TRUE)` prints under each check the environment variables
-  it read (`CUDA_HOME`, `CUDF_HOME`, `CONDA_PREFIX`, `CUPLYR_BINDING`, or "not
-  set"), the files and directories it tested in order and whether each exists,
-  the `nvidia-smi` and `nvcc` commands it ran, the loaded libcudf and the R
-  package versions, and why a check that was not evaluated searched nothing; the
-  default output, the JSON and the returned list are unchanged (#374).
-
-* `cuplyr_install(source = TRUE)` reads the libcudf version in `prefix` and
-  stops before building when it is older than the build accepts (26.02),
-  naming the version found and the floor (#306).
-
-* Loading the downloaded GPU binding in an R process that already holds another
-  `libcudart.so.13` (loaded by reticulate and a CUDA Python library, a conda
-  runtime or `LD_PRELOAD`) now stops with the error
-  `cuplyr_error_backend_cudart_conflict`, which names the file and says what
-  to do (#358).
-
-* `cuplyr_install(source = TRUE)` builds against RAPIDS 26.02, the documented
-  minimum, again: the C++ binding no longer calls a libcudf function that 26.02
-  lacks (the test hook `gpu_regex_fast_path()` answers `NA` for the kind and the
-  literal there). The pre-merge gate now compiles the sources against 26.02
-  beside the deprecation check (`tools/check-deprecations --env rapids2602
-  --compile-only`), so a later break of the minimum release fails before a
-  merge (#373).
-
-* `cuplyr_install(source = TRUE)` refuses, before building, a libcudf installed
-  with pip (its libnvcomp, libnvrtc and libnvJitLink are in other wheels, so the
-  binding could not load) and says to use `cuplyr_install()` or a conda
-  environment, and a prefix whose path has characters the build cannot write
-  into its makefile (a space, `$`, `#` ...). `configure` stops with an error
-  naming the path and where it came from instead of writing a broken
-  `src/Makevars`. `check_deps(source = TRUE)` judges the toolkit `configure`
-  would pick with a `CUDA_HOME` and no `CONDA_PREFIX`, and the libcudf of
-  `CONDA_PREFIX` as the build would, not a loaded one or `CUDF_HOME` (#334).
-
-* `cuplyr_install()` stops when the binding zip it downloaded has no
-  `THIRD-PARTY-LICENSES.txt`, or one that is empty or a symlink, and keeps the
-  file in the cache beside the binding (`cuplyr_runtime_audit()` checks it).
-  Each binding zip now carries it: cuplyr's licence, `inst/COPYRIGHTS` and the
-  licence texts of what `cuplyr.so` is compiled against (#313).
-
-* `cuplyr_install()` also downloads the CUDA runtime, `libcudart.so.13` from
-  the `nvidia-cuda-runtime` wheel (about 2 MB), keeps the wheel's licence in
-  `licenses/`, and the downloaded `cuplyr.so` links it dynamically, so
-  `cuplyr.so` no longer contains the CUDA runtime (it linked
-  `libcudart_static.a` before). The download is still about 435 MB (#313).
-
-* `?cuplyr_install` and the README now say that the download includes
-  RAPIDS and NVIDIA software under their own licences, and where the licence
-  files are (#313).
-
-* The package has a `Copyright:` field in `DESCRIPTION` and a new
-  `inst/COPYRIGHTS`, which says the package holds no compiled code and no
-  runtime library and names the components of the binding with their versions
-  and licences. The "RAPIDS Team" copyright-holder entry is gone, since no
-  libcudf code is part of the package (#313).
-
-* `check_deps()` reports only what applies: a machine with no GPU runtime now
-  fails one check, the GPU binding, whose fix is `cuplyr_install()`, instead of
-  also failing the CUDA toolkit, libcudf and GPU access. The toolkit and libcudf
-  search are for a source build, so they are not evaluated when a binding is
-  loaded or none is and no source build is in use; `check_deps(source = TRUE)`
-  asks for them. The "driver installed but unusable" message names a stub
-  `libcuda.so.1` on `LD_LIBRARY_PATH`, a `CUPLYR_BINDING` file that does not load
-  or match says how to fix it, and `cuplyr_install(source = TRUE)` checks
-  before building that the CUDA compiler and headers `configure` will pick
-  (`CUDA_HOME`'s when it is set to a directory, the prefix's when `CUDA_HOME`
-  is not set, else a system toolkit's)
-  exist, and names the conda packages `cuda-nvcc` and `cuda-cudart-dev` when
-  they don't, or says to unset a `CUDA_HOME` that hides the prefix's toolkit.
-  `check_deps(source = TRUE)` judges the toolkit of the active conda
-  environment the way the build would, and with the managed runtime loaded it
-  still checks the toolkit and looks for a libcudf with headers (#252).
-
-* A source build (`cuplyr_install(source = TRUE, prefix = )`) no longer writes
-  into the RAPIDS prefix it builds against: the binding's `configure` used to
-  link `librmm.so`, `libkvikio.so` and `librapids_logger.so` into the prefix's
-  library directory so that libcudf's `$ORIGIN` runtime path found them in a
-  pip-style layout; the binding now links those libraries itself and finds them
-  through its own runtime path. Every error `configure` prints now goes to
-  stderr (#280).
+* `vignette("installation")` is new. It has the requirements, each way to
+  install, and what the loading errors mean (#184, #306).
 
 ## New features
 
-### Verbs
+* `read_csv_gpu()` reads a CSV file on the GPU and, for most well-formed files,
+  gives the columns and values of `readr::read_csv()`. A lazy table reads only
+  the columns your pipeline uses, but a `filter()` runs after the read. It reads
+  one file per call, and `?read_csv_gpu` lists the differences from readr (#226,
+  #401).
 
-* `collect(x, n = )` brings back only the first `n` rows of the result, cut on
-  the GPU before the copy: it collects `head(x, n)`, as dbplyr does. On a lazy
-  table the limit is part of the plan, so `arrange(x, k) |> collect(n = 10)` is
-  a top-k; a scan of a file is still read in full before the cut. The rows
-  kept are regrouped and keep their element names, and a rowwise table stays
-  rowwise. `n` must be one number of at least 0, and is truncated to a whole
-  number; it is checked before anything runs (#286).
+* `collect(n = )` brings back only the first `n` rows, cut on the GPU before the
+  copy. `print()` and `format()` also take `n`, the number of values to show per
+  column (#286).
 
-* `print()` and `format()` of a `tbl_gpu` take `n =` for the number of rows
-  shown per column (default 10; an unusable `n`, such as a negative one, gives
-  the default, as for a tibble). They also accept tibble's `max_extra_cols` and
-  `max_footer_lines` and ignore them. `?print.tbl_gpu` documents the arguments
-  (#286).
+* `as_tbl_gpu()` makes a GPU table from a matrix, a list of columns or anything
+  else `tibble::as_tibble()` accepts (#286).
 
-* `as_tbl_gpu()` turns a matrix, a list of columns or anything else
-  `tibble::as_tibble()` accepts into a GPU table, as its help page says;
-  `tbl_gpu()` of such an object is an error that says to use `as_tbl_gpu()`
-  (#286).
+* `filter()` on a lazy table can move to an earlier place in the plan, so that
+  later steps work on fewer rows. It can now pass an `arrange()` or `rename()`,
+  pass a grouped `summarise()` or window function when it reads only grouping
+  columns, and go into the inputs of an inner, left or right join with the
+  default `relationship`. It stays where moving it could change the result, a
+  warning or an error, and `explain()` shows where it runs (#15, #112).
 
-### Lazy plans
+* `inner_join()` and the other joins of a lazy table with itself run the shared
+  steps once when you `collect()`, so a warning from them comes once. Some steps
+  can still run twice, and `vignette("query-optimization")` says which (#110).
 
-* `filter()` in a lazy plan now runs before `arrange()` and `rename()`, and
-  before a grouped `summarise()` or a grouped window `mutate()` when it reads
-  only their grouping columns, so those steps work on fewer rows and the filter
-  can reach the parquet reader (`explain()` shows the new order). A filter stays
-  after the step wherever moving it could change the result, its warnings or
-  its errors: on a `double` key, after an ungrouped step, and after a step with
-  `min()`, `max()`, `quantile()` or an integer `cumsum()` (#15).
+* `mutate()` and `filter()` run more expressions on the GPU, such as `mean(x,
+  na.rm = TRUE)`, and `%in%`, `n_distinct()` and `first()` of an `integer64`
+  column. `?mutate.tbl_gpu` lists what runs there (#74).
 
-* `inner_join()`, `left_join()` and `right_join()` of lazy tables now move the
-  conditions of a `filter()` after them into the join's inputs with the default
-  `relationship`, a stated `relationship` and `unmatched = "error"`, where
-  before only `relationship = "many-to-many"` did, so `explain()` shows them at
-  the inputs and a parquet input skips the rows dropped by the conditions its
-  reader can apply. dplyr's many-to-many warning and its `relationship` and
-  `unmatched` errors are unchanged (same text, row numbers and class): they
-  are checked on the join keys of the unfiltered inputs, as dplyr does, and
-  `explain()` marks the join with a `check:` line. A join with a stated
-  `relationship` or `unmatched = "error"` stays in the lazy plan and raises its
-  error at `collect()` or `compute()`.
-  Conditions stay above the join when the input they would move into is not a
-  plain table or parquet read with `select()`, `rename()`, `filter()` and
-  `mutate()` steps (an `arrange()`, `summarise()`, `distinct()`, `slice()`, a
-  window step or another join). Nothing moves below a `by = character()` join
-  with a stated check, which still raises at the verb (#112).
+* `write_parquet_gpu()` writes a table in slices, so a table with more rows than
+  one row group (1e6 by default) needs less GPU memory. A wide table that ran
+  out of memory when written with zstd now writes. (#34).
 
-* `inner_join()` and the other joins of a lazy table with itself (or of a
-  table joined again further up the plan) run the shared steps once at
-  `collect()` or `compute()`, as dplyr evaluates a table once, so a warning of
-  such a step, like an integer overflow in `mutate()`, comes once. A lazy
-  `read_parquet_gpu()` table joined with itself is read once; if every use
-  filters it with a condition the reader can apply and none reads a DECIMAL or
-  nanosecond timestamp column, each use reads the file with its own filter
-  instead. Pipelines written separately stay two evaluations, as in dplyr.
-  Steps that cuplyr runs when a verb is called, before `collect()`, can still
-  run twice: for example the input of a step that runs on the CPU, of
-  `nest_join()` when `y` is built from `x`, or of `semi_join()` on a grouped
-  table with `.drop = FALSE`, and a table given twice to a set operation,
-  `rows_*()`, `bind_rows()` or `bind_cols()`. Results are unchanged (#110).
+* `cuplyr_error_gpu_fatal` is a new error class for a CUDA error after which you
+  have to restart R to use the GPU. Such an error used to be reported as running
+  out of memory (#245).
 
-### Expressions
+* `readRDS()` and `load()` can't bring back the GPU data of a saved table. Using
+  such a table now gives one error, `cuplyr_error_table_invalid`, which says to
+  `collect()` before saving (#285).
 
-* `mean(x, na.rm = TRUE)` of a logical, integer or double in `mutate()` and
-  `filter()`, `min()`/`max(x, na.rm = TRUE)` of a double in `mutate()`
-  (`filter()` leaves that one to dplyr), `row_number(x)` and `ntile(x, n)`
-  inside `order_by()`/`with_order()`, integer64 `%in%`, `first()`/`last()`/
-  `nth()`, `n_distinct()`, `percent_rank()`, `cume_dist()` and
-  `lag()`/`lead()` with an integer64 or integer `default` (a double `default`
-  stays on the CPU), and a type-based `across(where(...))` after `n()`,
-  `row_number()`, `ntile()`, `year()` or `roll_*()` in the same `mutate()` now
-  run on the GPU instead of the CPU. `min()`/`max(x, na.rm = TRUE)` of an
-  all-`NA` group gives `Inf`/`-Inf` with dplyr's warning, as in dplyr (#74).
-
-### Parquet
-
-* `write_parquet_gpu()` writes the table in slices of whole row groups instead
-  of encoding it all at once, so the GPU memory a write needs beyond the table
-  is a multiple of one slice (a few hundred megabytes of table data) rather
-  than of the whole table: about twice the slice with snappy, four to five
-  times with zstd at the default slice size. One row group is the smallest
-  slice, so only a table with more rows than one row group (1e6 by default)
-  saves memory; factor columns are still decoded to strings for the whole
-  table first. A wide table that ran the card out of memory when written with
-  zstd now writes. The row groups, row counts, statistics, schema and footer
-  metadata are those of a single write; the page boundaries of a string column
-  can differ (#34).
-
-### CSV
-
-* `read_csv_gpu()` is new: it reads a CSV file on the GPU, eagerly or as a
-  lazy scan that a later `select()` or `summarise()` prunes to the columns it uses
-  (`explain()` shows `csv scan:`). For most well-formed files it gives the
-  columns and values of `readr::read_csv()`: the column types are guessed from the rows
-  readr samples, `col_types =` declares types by R type name, and `col_names`,
-  `skip`, `n_max`, `delim`, `quote`, `na` and `decimal_mark` work as in readr,
-  with doubles that have readr's bits (doubles, integers and date-times are
-  converted on fast paths that give readr's values, and an eager read with
-  guessed types parses the file once). A value that is not of its column's type
-  is `NA` with a `cuplyr_warning_csv_parse` warning. A lazy table has no reader
-  filter, one file is read per call, and a column readr guesses as `number` or
-  `time` is `character`. How a file that is not well-formed reads, the few
-  well-formed values that read differently (such as `"Yes" `, a quoted word
-  followed by a space, which reads as `Yes`), and the other differences
-  from readr are in `?read_csv_gpu` (#226, #401).
-
-### Options, errors and memory
-
-* `cuplyr_options()` lists a new internal switch, `cuplyr.sorted_min_rows`
-  (`CUPLYR_SORTED_MIN_ROWS`), the row threshold of every sorted fast path, read
-  once when the GPU binding loads. The test suite now runs its dplyr parity
-  tests a second time with it at 0, so the fast paths of `arrange()`,
-  `summarise()`, `distinct()`, `n_distinct()` and window functions are checked
-  against dplyr on small tables too (#317).
-
-* `has_gpu()` follows a new testing switch: with the environment variable
-  `CUPLYR_DISABLE_GPU` set to `"true"` or `"1"`, `has_gpu()` and `gpu_details()`
-  report no GPU, and loading cuplyr does not query the device or set up GPU
-  memory (#138).
-
-* Reading `cuplyr.memory_pool` or `cuplyr.memory_resource` never fails: a value
-  that can't be read (a function, a symbol, a call) is reported as an invalid
-  option and the default is used, instead of loading cuplyr without a memory
-  resource (#76).
-
-* `has_gpu()` is `FALSE` when a device is found but its memory can't be
-  queried (exclusive mode, a busy or full device), and `gpu_details()` and
-  `show_gpu()` report the CUDA error instead of a GPU with 0 bytes. The start-up
-  message and the out-of-memory error name the failed query too, and the
-  out-of-memory error no longer advises freeing tables when the device itself
-  can't be queried (#76).
-
-* A verb, `compute()`, `collect()` or `read_parquet_gpu()` that hits a CUDA
-  error leaving the GPU unusable for the rest of the R session (an illegal
-  memory access, a kernel launch failure) now raises `cuplyr_error_gpu_fatal`
-  at once, with a message that names the CUDA error and says to restart R.
-  Before, that error and every later GPU step were reported as running out of
-  memory: cuplyr ran `gc()` and `gpu_gc()`, retried, and advised freeing
-  tables, and `read_parquet_gpu()` called the file invalid (#245).
-
-* A `tbl_gpu` restored by `readRDS()`, `load()` or `unserialize()` has lost its
-  GPU data, and every use of it (a verb, `collect()`, `dim()`, `nrow()`, a
-  join, `bind_rows()`, a set operation, `compute()` of a lazy plan; eager or
-  lazy) now raises one error of class `cuplyr_error_table_invalid` that says so
-  and to `collect()` before saving, instead of "GPU table pointer is NULL" in
-  different classes. `print()` and `glimpse()` show that message in place of the
-  rows. `gpu_object_info()` reports `pointer_valid = FALSE` and `valid = FALSE`
-  for such a table, and `valid = FALSE` for a lazy plan that reads one.
-  `?tbl_gpu` documents saving and corrects which verbs keep a
-  `vctrs::unspecified()` column (#285).
-
-* The errors for tidyr verbs and for base functions with no `tbl_gpu` method
-  (`cuplyr_error_unsupported_tidyr`, `cuplyr_error_unsupported_base`) both
-  inherit from `cuplyr_error_unsupported_generic`, so one class catches them
-  all (#305, #284).
-
-* `sqrt()`, `log()` (and `log2()`, `log10()`), `exp()`, `abs()`, `floor()`,
-  `ceiling()`, `sin()`, `cos()`, `tan()` and the arithmetic operators `+ - * /
-  ^ %% %/%` (and unary `-`) of a character value (a column, a character
-  literal such as `mpg + "a"`, or any expression that gives text) now raise
-  dplyr's own error at the verb, eager and lazy, in `mutate()`, `transmute()`,
-  `filter()`, `summarise()` and the computed keys of `group_by()`, `count()`
-  and `distinct()`. Before, they gave a libcudf error or cuplyr's own "does
-  not support arithmetic on STRING columns" message (#115, #194).
+* `has_gpu()` is `FALSE` when a GPU is there but can't be queried, for example
+  because another process has it in exclusive mode, and `gpu_details()` gives
+  the reason. Set the environment variable `CUPLYR_DISABLE_GPU` to `"true"` to
+  test your code as if there were no GPU (#76, #138).
 
 ## Performance
 
-* `collect()` and `pull()` of a large table are faster on Linux systems whose
-  `defrag` setting for large memory pages is `defer`: collecting 1e7 rows of
-  four numeric columns takes 41 ms instead of 75 ms (medians, RTX 5070), with
-  the same values and the same memory use. About half of the time went to
-  getting memory for the result in pieces of 4 KB, and cuplyr now asks Linux
-  for pieces of 2 MB. It also asks where the setting is `never`, which we did
-  not measure. With any other setting nothing changes, and that includes
-  `madvise`, the usual one, because asking could then make the system stop to
-  clear space. Nothing changes either where Linux already gives every program
-  such pages (its `enabled` setting is `always`). Both settings are files in
-  `/sys/kernel/mm/transparent_hugepage/`, and the word in square brackets is the
-  one in use. Factors and date-times in a time zone other than UTC gain less,
-  because R copies them once more. Text columns gain nothing (#417).
+* `tbl_gpu()` uploads a data frame of 1e7 rows with seven types of column in
+  about a third of the time, and `collect()` brings it back in under half. On
+  Linux systems whose `defrag` setting for memory pages is `defer`, which is not
+  the usual one, `collect()` gains more: 1e7 rows of four numeric columns take
+  41 ms instead of 75 (RTX 5070). `?collect.tbl_gpu` explains the setting (#8,
+  #417).
 
-* `tbl_gpu()` and `collect()` move data between R and the GPU about twice as
-  fast: a 1e7-row data frame with integer, double, logical, Date, POSIXct,
-  factor and character columns uploads in about a third of the time and
-  collects in under half, with every value unchanged. Copies go through a
-  small, bounded pool of pinned host buffers with asynchronous copies, so
-  converting one chunk overlaps the transfer of the previous one. After its
-  first large transfer the R process keeps up to 16 MiB of page-locked host
-  memory (4 MiB buffers, up to four) for the next one; a system that can't
-  provide page-locked memory still transfers, through ordinary memory and more
-  slowly (#8).
+* `collect()` and `pull()` are faster for text that repeats. 1e6 rows of 50,000
+  distinct strings take a quarter of the time (#410).
 
-* `collect()` of a text column whose values repeat makes each distinct string
-  once instead of one per row, so it returns sooner: 1e6 rows of 50,000
-  distinct strings take a quarter of the time they did. From 50,000 rows on,
-  when at most about 70% of the values (not counting `NA`) differ, the GPU
-  encodes the column and R looks up only the distinct strings; the vector is
-  the same, `NA`, `""` and encodings included, and `pull()`, `group_split()`
-  and group keys gain the same way. Columns that hardly repeat, and factor
-  levels, keep the old route. `vignette("performance")` explains when R's own
-  garbage collector takes much of the time, and what postponing it with
-  `R_VSIZE` costs in memory (#410).
+* `arrange()`, grouped `summarise()`, window functions, `distinct()` and
+  `n_distinct()` skip work on large tables whose rows are already in order. At
+  1e7 rows with integer keys, `arrange()` is 6 times as fast, `n_distinct()` 13
+  times, `distinct()` 2 times, window functions 1.9 times and `summarise()` 1.6
+  times. On unsorted data the check adds about 0.05 ms (#16).
 
-* `arrange()`, grouped `summarise()` and `count()`, window functions in
-  `mutate()` and `filter()`, `distinct()` and `n_distinct()` in an ungrouped
-  `summarise()` skip work when the rows are already in the order they need, for
-  example right after `arrange()` or on data that arrives sorted. At 1e7 rows
-  with integer keys: `arrange()` 6x, `n_distinct()` 13x, `distinct()` 2x, window
-  functions 1.9x and grouped `summarise()` 1.6x faster, and `arrange()` on a
-  sorted string key about 100x. The check runs on the GPU each time, so nothing
-  depends on a stored "sorted" flag, and only for tables above a size set per
-  operation (10,000 to 4 million rows); on unsorted data it adds about 0.05 ms.
-  Joins and `distinct()` on string keys keep their current route, which measured
-  faster (#16).
+* `arrange()` and window functions are faster when they sort first by text that
+  repeats a lot: 1e6 rows with 50,000 distinct values sort in about a fifth of
+  the time. Some text sorts slower and can take up to 1.9 times as long, and
+  `?arrange.tbl_gpu` says which (#409).
 
-* `filter()`, `mutate()`, `summarise()`, `count()` and other verbs spend less
-  time in R on each call. On a 1,000-row table, `filter()` takes about 11% less
-  time, `mutate()` 19% and a grouped `summarise()` 8%; a lazy chain of
-  `filter()`, `mutate()`, `group_by()`, `summarise()`, `arrange()` and
-  `collect()` takes 16% less, part of it from the faster `collect()` (#8).
-  `+`, `-`, `*`, `/` and comparisons of integer and double columns and numbers
-  are parsed in one pass, `summarise()` takes a shorter path for `n()` and
-  summaries like `mean(x)`, and each verb finds more cheaply the call whose
-  return frees its temporary GPU memory. Results, warnings and errors are
-  unchanged (#126).
+* `filter()`, `mutate()`, `summarise()` and other verbs spend less time in R on
+  each call. On a table of 1,000 rows, `filter()` takes about 11% less time,
+  `mutate()` 19%, a grouped `summarise()` 8%, and a lazy pipeline of five verbs
+  and `collect()` 16% (#8, #126).
 
-* `read_parquet_gpu()` opens and reads files faster: opening a file reads its
-  footer once and no longer runs libcudf's reader, a read hands libcudf a single
-  parse of the footers (it was parsed twice at open and again by every read), a
-  file with text columns and a page index but no statistics is no longer copied
-  whole into host memory to find the index, and the check for R's integer `NA`
-  stored as a value uses the footer's statistics instead of a reduction per
-  integer column. On an RTX 5070 a file of 300 integer columns reads in about
-  3 ms instead of 16 and 50 small files in about 7 ms instead of 16. Values,
-  types and warnings are unchanged, and so are the classes and headlines of the
-  errors. A file with a page index whose pages don't fit their column chunk (its
-  footer is intact) now fails at the read with `cuplyr_error_parquet_invalid`,
-  naming the file, and not when a lazy table is made; before, it broke the GPU
-  for the rest of the session. Only the columns that are read are held to this.
-  A file that holds `INT_MIN` as a value while its statistics wrongly give a
-  larger minimum keeps that number instead of reading it as `NA`. A valid file
-  with a page index and a row group without rows no longer ends the R session,
-  and text sizes in a page index that don't add up to the footer's total are
-  ignored; before, they broke the GPU or gave a wrong string (#411, #301).
+* `read_parquet_gpu()` is faster for wide files, many small files and files from
+  DuckDB or arrow. On an RTX 5070:
+  - 300 integer columns read in about 3 ms instead of 16;
+  - 50 small files read in about 7 ms instead of 16;
+  - a DuckDB file of seven columns and 1e6 rows reads in about 11 ms instead of
+    16, and with gzip in 28 instead of 79.
 
-* `read_parquet_gpu()` reads files with large pages faster, as DuckDB and arrow
-  write them: up to four CPU threads decompress the snappy, gzip and zstd column
-  chunks that a GPU is slow at. On an RTX 5070 a DuckDB file of seven columns
-  and 1e6 rows reads in about 11 ms instead of 16, and the same file with gzip
-  in 28 instead of 79. Most files whose pages suit the GPU take the time they
-  took; files of about 1,000 rows take up to 0.1 ms longer. Only the row groups
-  that a `filter()` needs count: 1 of the 33 of a DuckDB file of 4e6 rows takes
-  10 ms instead of 42. The new option `cuplyr.parquet_host_threads` sets the
-  number of threads (0 to 16; 0 leaves the work to the GPU). The text sizes per
-  page that a page index can hold are no longer used with libcudf 26.10: sizes
-  moved from one page to another gave wrong strings (#411).
+  Files of about 1,000 rows can take up to 0.1 ms longer (#301, #411).
 
-* `read_parquet_gpu()` reads long or mostly different text up to 6 times faster from
-  files with one large page of it, or with the large dictionary that arrow starts
-  and gives up. A GPU goes through the strings of a page one after the other, so
-  the same CPU threads rewrite such a column into smaller pages without a
-  dictionary on its way to the GPU. On an RTX 5070 1e6 different names of a DuckDB
-  file read in about 7 ms instead of 25, and from a file laid out as arrow's in 7
-  instead of 17 (#411).
+* `read_parquet_gpu()` reads long or mostly different text up to 6 times as fast
+  from files with very large pages: on an RTX 5070, 1e6 different names from a
+  DuckDB file take about 7 ms instead of 25. Large files with factors from
+  `write_parquet_gpu()` need less GPU memory while they are read, 59 MB instead
+  of 156 for ten factors of 1e6 rows. `?read_parquet_gpu` says which reads gain
+  (#411).
 
-* `read_parquet_gpu()` reads the factors of large files written by
-  `write_parquet_gpu()` with less GPU memory and mostly in less time: on an RTX
-  5070 ten factors of 1e6 rows need 59 MB while they are read instead of 156,
-  and take 5.3 ms instead of 7.3. The help page says which reads gain (#411).
+* `head()`, `tail()` and `slice()` on a lazy parquet table read only the part of
+  the file that holds their rows. On an RTX 5070 the first ten of 1e6 rows of a
+  DuckDB file take about 1.2 ms instead of 9.6. Damage in the rest of the file
+  then goes unnoticed, and `options(cuplyr.parquet_pushdown = FALSE)` reads the
+  whole file (#412).
 
-* `head()`, `tail()` and `slice()` on a lazy `read_parquet_gpu()` table read only
-  the part of the file that holds their rows: on an RTX 5070 the first ten of
-  1e6 rows of a DuckDB file take about 1.2 ms instead of 9.6. Damage in the rest
-  of the file then goes unnoticed; `options(cuplyr.parquet_pushdown = FALSE)`
-  reads the whole file as before (#412).
-
-* A `filter()` on a lazy `read_parquet_gpu()` table no longer repeats on the
-  GPU the conditions it gave to the parquet reader: `filter(x > 1000L, y ==
-  3.5)` checks `x > 1000L` only while reading, and `explain()` shows each
-  condition once (#109).
-
-* `arrange()` and the window functions (`row_number()`, `lag()`, `min_rank()`,
-  ...) are much faster on tables of 10,000 rows or more when they sort by a text
-  column first and its values repeat a lot: 1e6 rows with 50,000 distinct values
-  sort in about a fifth of the time. The row order is unchanged. Other text, and
-  text columns after the first, sort as before, apart from a check that usually
-  takes a fraction of a millisecond. Long text gets slower when its values are
-  all different (from 1,000 bytes, by just under 1 ms per 100 MB). A column took
-  up to 1.9 times as long when equally common values fill most of its rows and
-  thousands of longer ones that share a long start, such as links with a session
-  id, occur once (#409).
+* `filter()` on a lazy parquet table no longer checks a condition again on the
+  GPU when the parquet reader has applied it (#109).
 
 ## Minor improvements and bug fixes
 
-* `read_parquet_gpu()` gives the right values for a file whose gzip pages hold
-  several gzip members, or whose zstd pages hold several frames. libcudf
-  decompresses only the first of them, so the rest of such a page was arbitrary,
-  without an error. These column chunks are now decompressed on the CPU. A page
-  whose members don't give the size in its header, or have a wrong checksum, is
-  a `cuplyr_error_parquet_invalid` that names the file. Looking for such pages
-  costs a little: one column of 200 small zstd files reads in 9 ms instead of 8
-  (#424).
+* `grepl()`, `sub()` and `gsub()` give R's result for a regular expression, or
+  run on the CPU. Before, `[[:digit:]]` never matched, `.` didn't match a
+  newline, `\\1` in a replacement was inserted as text, and a pattern of one
+  certain size could make the GPU unusable. `\\w` and `\\b` still treat some
+  characters differently from R, as `?mutate.tbl_gpu` explains (#265, #266,
+  #330).
 
-* `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
-  the result (a string with an embedded NUL byte, R out of memory) or that you
-  interrupt (Ctrl-C) now give the GPU memory of the table back. Before, the
-  failed call kept the table on the GPU until the R session ended, and the
-  columns already made stayed in R's memory too, so each failed call cost the
-  table's size again. The error message is the same as before (#419).
+* `sum()` and `mean()` of doubles give base R's value when the sum overflows on
+  the way but the result fits, as in `mean(c(1e308, 1e308))`. The last bits can
+  still differ from base R, and `?summarise.tbl_gpu` says which other functions
+  can overflow (#67, #263).
 
-* `grepl()`, `sub()` and `gsub()` on a `tbl_gpu` run a pattern that compiles to
-  a GPU program of about 2,048 bytes on the CPU, with the usual notice. A plain
-  pattern such as `^a{118}$` is one of them, and so is a shorter one with many
-  bracket expressions such as `[a-c]`. libcudf's regex kernel writes past its
-  shared memory for a program of exactly that size, which can make the GPU
-  unusable (#330).
+* `!`, `&` and `|` read `NaN` as missing, as base R does. Joins on `>=`, `<=`,
+  `between()` and the like match a `NaN` key to a `NaN` key under `na_matches =
+  "na"`, as dplyr does (#67).
 
-* `head()` and `tail()` of a grouped `tbl_gpu` keep a `vctrs::unspecified()`
-  column unspecified instead of making it logical. `head()` and `tail()`, and
-  an ungrouped `slice_head()` or `slice_tail()`, that keep every row no longer
-  copy the table on the GPU (#286).
+* `^` follows R's rules for special values: `x^0` and `1^y` are 1, also for
+  `NA`. The last bit of a power can still differ from R's. `cumprod()` of an
+  integer column no longer wraps around past 2^63 (#123, #268).
 
-* `summarise(.groups = )` on a grouped or rowwise `tbl_gpu` rejects a value
-  that is not one of the allowed strings, with dplyr's message, at the verb in
-  eager and lazy mode alike (#286).
+* `sqrt()`, `log()`, `+` and other math on a character value raise dplyr's error
+  when you call the verb (#115, #194).
 
-* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
-  `symdiff()` and `setequal()` on `tbl_gpu` tables accept a logical column that
-  is all `NA` (or `vctrs::unspecified()`) next to a character, factor, `Date` or
-  `POSIXct` column, in either order, and give it that type, as dplyr does. A
-  logical column with a `TRUE` or `FALSE` still raises dplyr's error, and with
-  `.id` the `bind_rows()` error names the inputs by their names (#274, #363).
+* `mutate()` keeps the groups it started with when it overwrites a grouping
+  column and then uses a window function, as dplyr does. With `.keep = "used"`
+  or `"unused"`, a column read only as an `order_by` key counts as used (#68,
+  #267).
 
-* A join on a `tbl_gpu` with a named `unmatched` value, such as
-  `unmatched = c(x = "error")`, raises dplyr's error for unmatched rows. The
-  value was ignored (#385).
+* `mutate()`, `transmute()` and `add_tally()` no longer hang when a call that
+  needs the CPU is made in a `%>%` pipe or inside another verb's argument
+  (#375).
 
-* `dplyr::bind_rows()` and `dplyr::bind_cols()` on a `tbl_gpu` accept an input
-  named `call`, as in `dplyr::bind_rows(first = x, call = y, .id = "source")`,
-  instead of stopping with "formal argument "call" matched by multiple actual
-  arguments" (#385).
+* `grepl()`, `substr()`, `lag()`, `slice()` and similar functions read a column
+  before a variable of the same name in arguments such as `pattern`, `n` and
+  `default`, as dplyr does. They used the variable, with no warning; write
+  `.env$name` if you want it (#223).
 
-* `mutate()` and `transmute()` on a `tbl_gpu` that fall back to the CPU, and
-  `add_tally()` whose `wt` calls `min()` or `max()`, no longer hang when called
-  in a magrittr `%>%` pipe, inside another verb's argument or through
-  `rlang::eval_tidy()` (#375).
+* `paste0()` pastes a named `sep` as one more value, as R does, and `paste()`
+  and `paste0()` of a single value no longer fail (#139).
 
 * `case_when()`, `case_match()`, `recode_values()`, `replace_values()` and
-  `replace_when()` no longer stop with an internal error on a trailing comma
-  or an empty `.default = ` (`default = ` in `recode_values()`): both give
-  dplyr's result on the GPU. Their other empty options (`.ptype = `,
-  `from = `), and a trailing comma or an empty `na_rm = ` in `when_any()` and
-  `when_all()`, now stay on the GPU too instead of falling back to the CPU. An
-  empty argument that dplyr rejects (`case_when(x > 1 ~ 2, , x < 2 ~ 3)`)
-  gives dplyr's error instead of an internal one (#372).
+  `replace_when()` accept a trailing comma and an empty default. A formula
+  spliced into `recode_values()`, `case_match()` or `replace_values()` with
+  `!!!` no longer picks up a variable of the same name from where you call
+  `mutate()`. `if_else(l, NA, NA)` is logical, as in dplyr (#215, #270, #372).
 
-* `union()` and `union_all()` on a table grouped with `.drop = FALSE` keep that
-  setting (`union_all()` of tables whose factor levels differ lost it, `union()`
-  always), so a following `summarise()` or `count()` has a row for each empty
-  group, as in dplyr (#68).
+* `dplyr::bind_rows()` and the set operations accept an all-`NA` logical column
+  next to text, a factor, a `Date` or a `POSIXct`, and give it that type.
+  `dplyr::bind_rows()` and `dplyr::bind_cols()` also accept an input named
+  `call` (#274, #363, #385).
 
-* `mutate(.keep = "used")` and `.keep = "unused"` count a column read only as
-  an order key (`order_by()`, `with_order()`, `order_by =` of `lag()`, `lead()`,
-  `first()`, `last()` and `nth()`) as used, as dplyr does (#68).
+* `bind_rows()`, the set operations and the joins describe columns that can't be
+  combined as dplyr does. When they combine a `Date` with a `POSIXct`, a `Date`
+  before the year 0 or after 9999 becomes `NA`, as in dplyr (#133, #332).
 
-* `group_trim()` takes any `.drop` that `if (.drop)` accepts, as dplyr does
-  (`1` is `TRUE`, `0` is `FALSE`), and fails with R's own error from `if` for
-  `NA`, `NULL` and a vector of length 2, instead of its own `is_bool()` error
-  (#68).
+* `inner_join()` and the other joins no longer ignore a named `unmatched` value,
+  such as `c(x = "error")`. Their `relationship` errors and many-to-many warning
+  name the same row as dplyr's (#263, #385).
 
-* `bind_rows()`, `union()`, `union_all()`, `intersect()`, `setdiff()`,
-  `symdiff()`, `setequal()` and the joins on a `tbl_gpu` label factor and
-  date-time columns in their incompatible-type errors as dplyr does, the set
-  operations list every incompatible column in one error and report the verb
-  as the call, and `bind_rows()`'s message is no longer wrapped (#332).
+* `union()` and `union_all()` keep a table's `.drop = FALSE` setting. `filter()`
+  and `slice()` with `.preserve = TRUE` keep the groups of unused factor levels
+  on a table grouped with `.drop = NA`. `group_trim(.drop = )` takes `1` and
+  `0`, as in dplyr (#68, #77).
 
-* `log10()`, `log2()`, `log(x, 10)` and `log(x, 2)` on a `tbl_gpu` can differ
-  from base R by a few units in the last place, because they are computed as
-  `log(x) / log(base)` for speed, so `log10(1000) == 3` can be `FALSE`.
-  `?mutate.tbl_gpu` shows what to write instead (#271).
+* `print()`, `format()` and `glimpse()` show the columns of a GPU table as
+  `glimpse()` shows a tibble's. `n_groups()` is faster with many text keys,
+  about 1 ms instead of 14 for 1e6 rows with 2e5 distinct strings (#77).
 
-* `print()`, `format()` and `glimpse()` of a `tbl_gpu` show the rows the way
-  pillar shows a tibble's: the `$ name <type> values` lines are pillar's
-  `glimpse()` lines for the first rows (doubles as `1.5, 2.0`, quoted strings,
-  ticked names, pillar's ellipsis, its colours), and `glimpse()` follows
-  `pillar.width` and `tibble.width`, gives pillar's error for a `width` that is
-  not finite, and counts the groups as the header does (so `.drop = FALSE`
-  groups and keys kept by `slice(.preserve = TRUE)` count). `format()` returns
-  the lines `print()` writes, with the `A tbl_gpu` header, and reads no more
-  rows than the preview shows. The footer of a lazy table wraps at the width
-  like pillar's footers, and every line of the lazy-only views is styled and
-  wrapped. `Rows:`, `Columns:` and the group count use pillar's thousands mark
-  (`100,000`, or `.` when `OutDec` is `","`), a column with an `NA` or empty
-  name shows as `collect()` names it, and `print(x, width = Inf)` caps the
-  body at the console width, as tibble does. `n_groups()` and the group count
-  in the `print()` header count the keys with a hash set instead of sorting
-  them, which is faster with many string keys (about 1 ms instead of 14 ms for
-  1e6 rows holding 2e5 distinct strings), and counting the groups of a
-  `.drop = FALSE` table grouped by a factor no longer downloads every row's
-  index. `filter()`, `filter_out()` and `slice()` with `.preserve = TRUE` on a
-  table grouped with `.drop = NA` keep the groups of unused factor levels, as
-  dplyr does, so `group_keys()`, `n_groups()`, `summarise()` and `count()`
-  include them (#77).
+* `collect()`, `pull()` and `print()` give a table's GPU memory back when they
+  fail or you interrupt them. It used to stay in use until R closed (#419).
 
-* `recode_values()`, `case_match()` and `replace_values()` give dplyr's result
-  for a formula built outside the call (spliced with `!!!` or `!!`, or made
-  with `rlang::new_formula()`): its sides are read in the formula's own
-  environment, so a helper's variables are found and a variable of the same
-  name where `mutate()` is called is no longer used. Such a formula stays on
-  the GPU when each side is a constant or a variable of its environment holding
-  a vector. Any other (a call such as `toupper("a")` or `c("a", "b")`, a
-  variable its environment does not have, or one that holds `.x`, a lambda's
-  argument or `cur_column()` inside `across()`, `if_any()` or `if_all()`), and
-  any such formula in `case_when()` or `replace_when()`, runs in dplyr with the
-  usual fallback notice (#270).
+* `read_parquet_gpu()` gives the right values for files whose gzip or zstd pages
+  are made of several parts. Before, some values were arbitrary, without an
+  error (#424).
 
-* `inner_join()`, `left_join()`, `right_join()` and `full_join()`: a
-  `relationship` error and the many-to-many warning name the same `x` or `y`
-  row as dplyr. For a `join_by()` with more than one condition from its first
-  inequality or `closest()` on (`between()`, `within()`, `overlaps()`, two
-  inequalities, an inequality before an equality), the GPU finds the error and
-  dplyr, run on the key columns of both inputs, names the row (#263).
+* `read_parquet_gpu()` checks a file's statistics before a `filter()` uses them
+  to skip rows, so malformed ones no longer lose rows or crash the session. A
+  page index that doesn't fit the file is an error that names the file, where it
+  used to make the GPU unusable (#33, #411).
 
-* `summarise()` and `mutate()`: `sum()` and `mean()` of doubles give base R's
-  value for a group whose parallel GPU sum overflows to `Inf` or `NaN`: `1e308`
-  2000 times then `-1e308` 2000 times sums to `0` (it gave `7.66e294`), and a
-  group holding `Inf`, `-Inf` or `NaN` gets base R's `Inf`, `-Inf` or `NaN`
-  (#263).
+* `?cuplyr` is a new help page that lists where to start, and the other help
+  pages have more examples (#307).
 
-* `sub()` and `gsub()` with `\\1` to `\\9` in the replacement now return R's
-  strings: the call runs on the CPU with the usual fallback notice (the GPU
-  inserted the text `\1`). `\\\\` and the other escapes in the replacement follow
-  R on the GPU too (#265).
-
-* `grepl()`, `sub()` and `gsub()` give R's rows and strings for regular
-  expressions, or run on the CPU with the fallback notice (#266):
-  * On the GPU, the POSIX classes `[[:digit:]]`, `[[:xdigit:]]`, `[[:space:]]`,
-    `[[:blank:]]` and `[[:cntrl:]]` now match (they never did), `.` matches a
-    newline, `$` matches only at the end of the string, `\\d` is `0-9` only,
-    `\\s` is R's whitespace set (not U+00A0), and a backslash inside `[...]` is
-    a literal.
-  * On the CPU: the other POSIX classes (`[[:alpha:]]`, `[[:punct:]]`, ...),
-    `\\<` and `\\>`, back-references in the pattern, an interval with no lower
-    bound (`a{,2}`: R reads `{,1}` as exactly one and `{,m}` as `{0,m+1}`), a
-    counted repetition of `\\S`, `\\D`, `\\W` or a negated class holding a POSIX
-    class (`\\S{2}`: R's answer for a row depends on whether other text in the
-    column is non-ASCII), and in `sub()`/`gsub()` patterns with `|` (R takes the
-    longest alternative, the GPU the first), groups, lazy quantifiers or an
-    empty match (an empty pattern included), and `\\b` or `\\B` in `gsub()`.
-  * A pattern R rejects raises R's error when the verb is called, on a lazy
-    table too (the GPU raised libcudf's text at `collect()`), and so does an
-    empty `fixed = TRUE` pattern in `sub()`/`gsub()`.
-  * Patterns libcudf cannot compile, whose compiled program would be very
-    large, whose groups nest more than 50 deep, or whose optional parts chain
-    into so many empty paths that libcudf's compiler hangs (`(a?|b?)` repeated
-    40 times) run on the CPU instead of failing or crashing the GPU session.
-  * When R's locale is not UTF-8, every regular expression runs on the CPU
-    (`fixed = TRUE` stays on the GPU).
-  * Still different: `\\w`, `\\W`, `\\b` and `\\B` use the GPU's Unicode word
-    set, which differs from R's on about 99,000 code points, mostly above
-    U+FFFF (CJK Extension B, mathematical letters) plus a few others such as
-    superscript digits.
-
-* `mutate()` with a window function after a reassigned group column (for
-  example `group_by(g) |> mutate(g = 5L, y = x, m = mean(y))`, or with `.by`)
-  now computes the window per group of the input, as dplyr does, not per group
-  of the new values (#267).
-
-* `cumprod()` of an integer column in `mutate()` and `filter()` no longer wraps
-  past 2^63; the product is a double, as in dplyr (#268).
-
-* The `?cuplyr-options` example runs its withr part only when withr is
-  installed (#195).
-
-* `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`, `startsWith()`,
-  `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()`, the rolling-window
-  functions and `slice()` give dplyr's result when an argument that sets how
-  they work (`pattern`, `replacement`, `which`, `start`, `n`, `default`, ...)
-  reads a column named like an environment variable: such a call now runs
-  through dplyr, which reads the column, instead of using the variable.
-  `.env$name` in these arguments now stays on the GPU and reads the variable.
-  `trimws(which = )` with a vector that is not one string or
-  `c("both", "left", "right")` raises dplyr's error instead of using its first
-  element (#223).
-
-* `bind_rows()`, the set operations (`union_all()`, `union()`, `intersect()`,
-  `setdiff()`, `symdiff()`, `setequal()`) and the joins that combine a `Date`
-  with a `POSIXct` give `NA` for a `Date` before the year 0 or after 9999, as
-  dplyr does, instead of a wrapped or out-of-range date-time (#133).
-
-* `inner_join()` and the other joins with a non-equi condition (`>=`, `<=`,
-  `between()`, `within()`, `overlaps()`) match a `NaN` key to a `NaN` key under
-  `na_matches = "na"`, as dplyr does; they never matched a `NaN` key (#67).
-
-* `!`, `&` and `|` on a double read `NaN` as `NA`, as base R does (`!NaN` is
-  `NA`, `NaN & TRUE` is `NA`), for a column and for a `NaN` computed in the
-  expression (#67).
-
-* `sum()` and `mean()` of doubles in `summarise()` and in `mutate()` no longer
-  give `Inf` (or `NaN`) when a partial sum overflows but the result fits, as in
-  `mean(c(1e308, 1e308))`. A double `sum()` or `mean()` can still differ from
-  base R in the last bits of the largest values added, and the sign of a zero
-  from `min()`, `max()` or `median()` can differ; `sd()`, `var()`, `cumsum()`,
-  `cummean()`, `roll_sum()`, `roll_mean()` and rowwise sums near the double
-  limit can still overflow (#67).
-
-* `^` in `mutate()`, `filter()` and `summarise()` now follows R's rules for
-  its special values: `x^0` and `1^y` are 1 for any `x` and `y` (`NA` and `NaN`
-  included), `x^2` is `x * x`, a `-0` base is a `0` base, and a negative base
-  with an infinite exponent or a `-Inf` base with a fractional exponent is
-  `NaN`. A power around a reducer (`summarise(m = mean(x)^0.5)`) runs on the
-  GPU instead of falling back to dplyr. The last bit of a finite power can
-  differ from R's, which computes it in extended precision: `x^0.5` and `x^-1`
-  are `sqrt(x)` and `1 / x`, correctly rounded (#123).
-
-* `if_else(l, NA, NA)` and `case_when(l ~ NA)` are logical, as in dplyr, so
-  `filter()` accepts them and keeps no row (#215).
-
-* `write_parquet_gpu()` refuses a `row_group_size` above the largest integer
-  (`.Machine$integer.max`) with a `cuplyr_error_parquet` instead of writing row
-  groups of the default size after a coercion warning (#34).
-
-* `paste0()` on a GPU table pastes a named `sep =` as one more value, as R
-  does, instead of using it as a separator. `paste()` and `paste0()` of a
-  single value no longer fail. `paste()` reads a `sep` column before an
-  environment variable of the same name, and a `recycle0` given as a string
-  is left to R instead of being pasted as a value. `recycle0 = FALSE`,
-  written or held in a variable, now stays on the GPU (#139).
-
-* `read_parquet_gpu()` checks the statistics in a file's footer before it uses
-  them to skip row groups for a filter. A column whose statistics are malformed
-  (a minimum or maximum of the wrong width, a minimum above its maximum, or a
-  null count below zero, above the row group's number of values, or saying
-  "all missing" next to a minimum or maximum), or whose type annotation
-  doesn't fit the way its values are stored, is filtered after the read
-  instead, so the rows are the file's rows and the session no longer crashes,
-  fails the read or loses them; the other columns of the same file still skip
-  row groups. Doubles and strings still never skip row groups (#33).
-
-* `vignette("memory")` has new measurements of the default `"async"` memory
-  resource against `"pool"`, on RAPIDS 26.10. On tables of real size (1e6 to
-  2.5e7 rows) `"async"` runs within 1-3% of the pool, reserves less, and
-  `gpu_gc()` returns all of it, while the pool grows by doubling and never gives
-  memory back. On very small tables (1,000 rows) the pool is 3-8% faster per call (0.007
-  to 0.11 ms; `select()` ties), and the vignette now says so, with advice for
-  loops of many small calls. The default stays `"async"` (#32).
-
-* The vignettes installed with cuplyr now show real output, from a run on a
-  GPU, and building or reading them needs no GPU. Help-page examples that need
-  a GPU are skipped on a machine without one (#138).
-
-* `?cuplyr` is a new help page that lists where to start. Every help page of
-  an exported function now has an example, except the defunct and deprecated
-  ones. The
-  reference index of the website is grouped by topic. The type table in
-  `vignette("getting-started")` and the memory notes in `vignette("memory")`
-  are corrected (#307).
-
-* The timings in the README, `vignette("performance")` and `?collect.tbl_gpu`
-  come from one new benchmark run (2026-12-29, cuplyr 0.2.0.9000, RTX 5070),
-  and the pages name the card, version and date. `vignette("performance")`
-  also reports a same-day check of the collect time with a different memory
-  allocator setting, and two figures from an earlier run that keep that run's
-  date. The README, `vignette("getting-started")`,
-  `vignette("complex-analysis")` and `vignette("performance")` say in the same
-  words when the GPU pays off: for a five-verb pipeline, from the smallest
-  table measured (10 rows), with the data on the GPU and with the upload
-  counted. The README, `vignette("performance")` and
-  `?collect.tbl_gpu` say that most of the 75.2 ms to collect 1e7 rows is R
-  getting memory for the result, not the copy from the GPU. In
-  `vignette("query-optimization")`, "below" always means closer to the source
-  and "above" closer to the result (#404).
+* The installed vignettes show real output. The timings in
+  `vignette("performance")` and the memory measurements in `vignette("memory")`
+  are new (#32, #138, #404).
 
 # cuplyr 0.2.0
 

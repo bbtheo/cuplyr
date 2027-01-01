@@ -48,15 +48,15 @@ test_that("the changes that alter results or break scripts are under Breaking ch
   breaking <- paste(p307n_sections(p307n_dev())[["Breaking changes"]], collapse = "\n")
   breaking <- gsub("\\s+", " ", breaking)
   needles <- c(
-    year = "`year()`, `month()`, `yday()` and `wday()` on a `tbl_gpu` now return doubles",
-    second = "`second()` from lubridate on a POSIXct column",
-    case_when = "gives dplyr's recycling error where it used to return a value (#140)",
-    dplyr = "cuplyr now requires dplyr 1.2.0 or later",
+    year = "`year()`, `month()`, `yday()` and `wday()` from lubridate return doubles",
+    second = "`second()` returns a double that keeps the fraction",
+    case_when = "is an error where it used to return a value",
+    dplyr = "cuplyr needs dplyr 1.2.0 or later",
     infer_schema = "`infer_schema()` is deprecated",
-    binding = "The C++ is no longer compiled when the package is installed",
+    binding = "Installing cuplyr no longer compiles or includes its GPU code",
     bind = "`bind_rows()` and `bind_cols()` are no longer exported",
-    base = "`duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a `tbl_gpu` now stop",
-    tidyr = "and `tidyr::replace_na()` returned the table unchanged"
+    base = "`duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a GPU table stop",
+    tidyr = "`replace_na()` returned the table unchanged"
   )
   for (nm in names(needles)) {
     expect_match(breaking, needles[[nm]], fixed = TRUE, info = nm)

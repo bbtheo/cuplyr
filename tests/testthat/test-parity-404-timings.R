@@ -201,5 +201,5 @@ test_that("NEWS.md: the #385 entry names dplyr::bind_rows() and dplyr::bind_cols
   expect_match(e385, "`dplyr::bind_rows()`", fixed = TRUE)
   expect_match(e385, "`dplyr::bind_cols()`", fixed = TRUE)
   expect_no_match(e385, "* `bind_rows()` and `bind_cols()`", fixed = TRUE)
-  expect_true(any(grepl("(#404)", bullets, fixed = TRUE)))
+  expect_true(any(grepl("#404", bullets, fixed = TRUE)))
 })

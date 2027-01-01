@@ -71,6 +71,6 @@ test_that("NEWS points to the new measurement", {
   news <- paste(readLines(file.path(bench_source_root(), "NEWS.md"), warn = FALSE), collapse = "\n")
   dev <- sub("(?s)\n# cuplyr [0-9]+\\.[0-9]+\\.[0-9]+\\s*\n.*$", "", news, perl = TRUE)
   expect_match(dev, "development version", fixed = TRUE)
-  expect_match(dev, "(#32)", fixed = TRUE)
+  expect_match(dev, "#32", fixed = TRUE)
   expect_match(dev, "vignette(\"memory\")", fixed = TRUE)
 })

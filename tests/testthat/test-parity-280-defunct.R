@@ -330,7 +330,7 @@ test_that("NEWS says the three functions are defunct in 0.3.0, not removed in 0.
   sh <- bullets[grepl("install.sh", bullets, fixed = TRUE)]
   expect_gt(length(sh), 0L)
   expect_true(any(grepl("no longer installs", sh, fixed = TRUE)))
-  expect_true(any(grepl("(#280)", bullets, fixed = TRUE)))
+  expect_true(any(grepl("#280", bullets, fixed = TRUE)))
 })
 
 test_that("the installation vignette says the helpers stop with an error in 0.3.0", {
