@@ -66,7 +66,7 @@ test_that("0.3.0 lists every breaking change", {
   start <- which(entry == "## Breaking changes")
   expect_length(start, 1L)
   breaking <- paste(entry[start:(c(heads[heads > start], length(entry) + 1L)[1L] - 1L)], collapse = "\n")
-  issues <- c(74, 76, 140, 171, 172, 178, 180, 184, 197, 269, 272, 280, 284, 286, 304, 305)
+  issues <- c(74, 76, 112, 140, 171, 172, 178, 180, 184, 197, 269, 272, 280, 284, 286, 304, 305)
   found <- vapply(issues, function(i) grepl(paste0("#", i, "\\b"), breaking), logical(1))
   expect_identical(issues[!found], numeric())
 })
