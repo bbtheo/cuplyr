@@ -322,9 +322,12 @@ Never weaken a test just to let the implementation pass.
    reviewer), and that round counts against the 4-round budget like any
    other; a failure that `origin/main` already has is not the change's: say
    so in the pull request.
-2. Check that `NEWS.md` has a bullet under "development version" for
-   anything a user can see: function name first, what the user can now do,
-   and the issue number at the end, `(#<ISSUE>)`.
+2. Check that `NEWS.md` has an entry under "development version" for
+   anything a user can see: one to three sentences (a test allows 90 words),
+   function name first, what the user can now do, and the issue number last,
+   `(#<ISSUE>)`. Limits and rare cases are on the help page. Related changes
+   share an entry, also with one that is already in the section. A fault that
+   no release had is left out.
 3. Write `FDIR/<NAME>.commit.txt`: a conventional-commit subject
    (`feat: ...`/`fix: ...`) and a body saying what changed and which
    conformance tests now pass. Don't add a trailer or the pull request
