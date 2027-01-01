@@ -1030,6 +1030,14 @@ void build_filter(const std::vector<FilterAtom>& atoms, ReadFilter& f) {
     }
 }
 
+// Is it libcudf's error of a BYTE_STREAM_SPLIT page without a value? (INVALID_BYTE_STREAM_SPLIT_SIZE, a bit of the
+// codes its decoder found.)
+bool split_error(const char* what) {
+    static constexpr char kCodes[] = "data decode failed with code(s) 0x";
+    const char* at = std::strstr(what, kCodes);
+    return at && (std::strtoul(at + sizeof(kCodes) - 1, nullptr, 16) & 0x800);
+}
+
 struct FilesRead {
     cudf::io::table_with_metadata table;
     std::vector<char> no_int_min;  // int_min_ruled_out()
@@ -1043,9 +1051,11 @@ struct FilesRead {
 // or anything fails that the host had a part in, the files are read again, from new footers, with
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
-// that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
-// they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
-// has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
+// that the host can't decompress. When libcudf refuses a BYTE_STREAM_SPLIT page, all is read once more as it was, but
+// with HostRequest::split, and if it refuses one again, without the filter.
+// `factors` are the text columns that may come back as dictionaries, which they do if want_dictionaries() says so
+// of the footers as the plan leaves them: text that the host rewrites has no dictionary there, and is faster
+// without. And only when the files have `dictionary_rows` rows together
 // (with fewer, the strings are faster for many factors or many files): all rows of the files that are read, also when
 // only some of their row groups are. With `want` those are the files that hold its rows.
 //
@@ -1109,8 +1119,24 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                                          " can't be decompressed: " + e.why);
             }
             host.use = host.use == HostUse::Needed ? HostUse::Alone : HostUse::Needed;
-        } catch (const std::exception&) {
-            if (!plan.taken || host.use == HostUse::Needed) throw;  // (the host had no part in it, or had to)
+        } catch (const std::exception& e) {
+            const bool split = split_error(e.what());
+            // (each time `split` turns on or the filter goes, so this ends)
+            if (split && host.use != HostUse::Alone && (!host.split || !host.filter.empty())) {
+                if (host.split) host.filter.clear();  // (the page may be in a row group that it rules out and libcudf reads)
+                host.split = true;
+                continue;
+            }
+            if (!plan.taken || host.use == HostUse::Needed) {  // (the host had no part in it, or had to)
+                const auto& names = plan.split_columns;
+                if (!split || names.empty()) throw;
+                std::string columns = names.size() > 1 ? "columns " : "column ";
+                for (size_t i = 0; i < names.size(); ++i) columns += (i > 0 ? ", '" : "'") + names[i] + "'";
+                throw std::runtime_error(std::string(e.what()) + ". This libcudf can't read a page of the encoding BYTE_STREAM_SPLIT "
+                                         "in which every value is missing, as in " + columns + ". Leave " +
+                                         (names.size() > 1 ? "them" : "it") + " out with `columns =`, or write the file again with snappy, "
+                                         "gzip or zstd compression or without that encoding (DuckDB: PARQUET_VERSION V1)");
+            }
             host.use = HostUse::Needed;
         }
     }

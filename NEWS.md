@@ -294,6 +294,11 @@ upgrade can break a script that calls `cuplyr::bind_rows()` or
   are made of several parts. Before, some values were arbitrary, without an
   error (#424).
 
+* `read_parquet_gpu()` reads files with a BYTE_STREAM_SPLIT page in which every
+  value is missing. With `PARQUET_VERSION V2` DuckDB writes one for each row
+  group in which a column of doubles or floats has no value. Before, the read
+  failed with "Parquet data decode failed" (#414).
+
 * `read_parquet_gpu()` checks a file's statistics before a `filter()` uses them
   to skip rows, so malformed ones no longer lose rows or crash the session. A
   page index that doesn't fit the file is an error that names the file, where it

@@ -76,6 +76,33 @@ test_that("a filter on a cold file reads the row groups it needs, not the file",
   expect_equal(got$chunks, each)
 })
 
+test_that("a filter does that too when libcudf refuses a page at first", {
+  skip_if_no_gpu()
+  out <- file.path(ph_disk_dir(), "a.parquet")
+  # (#414: `x` has no value in row group 100, one of the 40 of 200 that the filter keeps. Every other one has missing
+  # values as well, or its footer would do. `g` has one value per row group, which DuckDB makes a dictionary: libcudf
+  # 26.02 can't read the other encoding that V2 has for whole numbers.)
+  file.copy(ph_duck("SELECT (i // 2048)::INTEGER AS g, CASE WHEN i % 10 > 0 AND i // 2048 <> 100 THEN cos(i) END AS x,
+                            CASE WHEN i % 10 > 1 THEN sin(i) END AS a, CASE WHEN i % 10 > 2 THEN sin(2 * i) END AS b,
+                            CASE WHEN i % 10 > 3 THEN sin(3 * i) END AS c, CASE WHEN i % 10 > 4 THEN sin(4 * i) END AS d
+                     FROM range(409600) r(i)", ", PARQUET_VERSION V2, ROW_GROUP_SIZE 2048"), out)
+  i <- 204800:286719
+  k <- i %% 10
+  want <- list(g = i %/% 2048L, x = ifelse(k > 0 & i >= 206848, cos(i), NA), a = ifelse(k > 1, sin(i), NA),
+               b = ifelse(k > 2, sin(2 * i), NA), c = ifelse(k > 3, sin(3 * i), NA), d = ifelse(k > 4, sin(4 * i), NA))
+  refused <- grepl("^26[.](06|08|10|12)[.]", cuplyr_build_versions()[["libcudf"]])
+  for (threads in c(4, 0)) {
+    got <- pc_cold(out, threads = threads, lazy = TRUE, query = function(x) filter(x, g >= 100L, g < 140L))
+    reads <- parquet_footer_counts()[["libcudf_footer"]]
+    expect_equal(got$data, want, tolerance = 1e-12, info = threads)
+    # (with threads the host may have made that chunk in the first read already)
+    if (threads == 0) expect_equal(reads, 1 + refused) else expect_lte(reads, 2)
+    # a fifth of the file, and of its 1,200 column chunks, which the second read may ask for again
+    expect_lt(got$share, 0.5)
+    expect_lte(got$read_ahead, 2 * 240)
+  }
+})
+
 test_that("a bloom filter that leaves out row groups keeps them off the disk too", {
   skip_if_no_gpu()
   out <- file.path(ph_disk_dir(), "a.parquet")

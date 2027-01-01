@@ -593,6 +593,14 @@ parquet_diff <- function(want, got) {
 #' pages costs a little: one column of 200 small zstd files reads in 9 ms instead
 #' of 8.
 #'
+#' libcudf 26.06 to 26.12 refuse a page of the encoding BYTE_STREAM_SPLIT in which
+#' every value is missing, as DuckDB writes for doubles and floats with
+#' `PARQUET_VERSION V2`. All files of the read are then read again, and column chunks
+#' with such pages go through the CPU, whatever the option says, when they are
+#' uncompressed or snappy, gzip or zstd. With another codec (LZ4, for one) the read
+#' fails with `cuplyr_error_parquet_invalid`, which names the column. Inside list and
+#' struct columns such pages still fail the read.
+#'
 #' ## Previews
 #' `print()` and `glimpse()` of a table that is a bare scan (or only `select()`s
 #' and `rename()`s of one) read just the first rows of the file, which libcudf

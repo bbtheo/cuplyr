@@ -53,9 +53,11 @@ pw_steps <- function(v) {
 }
 pw_strings <- function(s) unlist(lapply(s, function(x) c(pw_le(nchar(x, "bytes")), charToRaw(x))))
 
+# Doubles in BYTE_STREAM_SPLIT.
+pw_split <- function(v) as.vector(t(matrix(writeBin(as.double(v), raw(), endian = "little"), nrow = 8)))
+
 # A data page: `x` its rows, `values` the bytes of those that aren't NA. `stats`: bytes of a maximum in its header.
-pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity) {
-  levels <- pw_runs(!is.na(x))
+pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity, levels = pw_runs(!is.na(x))) {
   if (!v2) levels <- c(pw_le(length(levels)), levels)
   body <- c(levels, values)
   size <- pw_int(length(body))
@@ -172,6 +174,140 @@ test_that("every kind of page gives its rows, wherever they are in it", {
       got <- pw_run(f, function(x) slice(x, rows), route)
       expect_identical(got$data, `rownames<-`(want[rows, ], NULL), info = paste(route, rows[1]))
       if (route == "pages") expect_identical(got$route, "pages")
+    }
+  }
+})
+
+# The column chunks that go through the host for a BYTE_STREAM_SPLIT page without a value: none where libcudf reads it.
+pw_split_chunks <- function(n) {
+  if (grepl("^26[.](06|08|10|12)[.]", cuplyr_build_versions()[["libcudf"]])) as.integer(n) else 0L
+}
+
+test_that("BYTE_STREAM_SPLIT pages without a value are read, however their levels say so", {
+  skip_if_no_gpu()
+  none <- function(n) rep(NA_real_, n)
+  page <- function(x, ...) pw_page(x, 9, pw_split(x[!is.na(x)]), ...)
+  zeros <- function(rows, n) rep(c(pw_varint(2 * rows), as.raw(0)), n)  # `n` runs of `rows` missing ones
+  packed <- function(groups) c(pw_varint(2 * groups + 1), raw(groups))
+  levels <- list(
+    runs = list(1000, zeros(250, 4)), packed = list(1000, packed(125)), padded = list(1001, packed(126)),
+    both = list(1000, c(packed(63), zeros(496, 1))), row = list(1, zeros(1, 1)), one = list(3, packed(1)),
+    # (of 1,000 rows, levels of 144 bytes are the longest that are looked for)
+    most = list(1000, c(zeros(13, 64), zeros(21, 8)))
+  )
+  for (name in names(levels)) {
+    n <- levels[[name]][[1]]
+    for (v2 in c(FALSE, TRUE)) {
+      x <- list(1:20 / 4, none(n), c(none(9), 2.5), c(-1, none(999)), none(5))
+      pages <- list(page(x[[1]]), page(x[[2]], v2, levels = levels[[name]][[2]]), page(x[[3]], v2), page(x[[4]], !v2), page(x[[5]], !v2))
+      f <- pw_write(list(x = list(type = 5, pages = pages)))
+      for (threads in c(0, 4)) {
+        got <- ph_read(f, threads = threads)
+        expect_identical(got$data, list(x = unlist(x)), info = paste(name, v2, threads, got$message))
+        expect_identical(got$chunks, pw_split_chunks(1))
+      }
+    }
+  }
+  # compressed, and the only page
+  for (x in list(none(1), none(5000))) {
+    f <- pw_write(list(x = list(type = 5, pages = list(page(x, pack = pw_gzip)))), codec = 2)
+    expect_identical(ph_read(f, threads = 0)$data, list(x = x))
+  }
+})
+
+test_that("a few values in a BYTE_STREAM_SPLIT page stay what they are on both sides of the size that is looked for", {
+  skip_if_no_gpu()
+  # 1,000 rows: up to 148 bytes, of which 4 are the length of the levels and up to 9 the levels. (`none` is what makes the
+  # reader look at all.)
+  none <- rep(NA_real_, 1000)
+  for (values in 14:20) {
+    x <- c(rep(NA, 1000 - values), seq_len(values) / 8)
+    page <- pw_page(x, 9, pw_split(x[!is.na(x)]))
+    f <- pw_write(list(x = list(type = 5, pages = list(page)), none = list(type = 5, pages = list(pw_page(none, 9, raw())))))
+    for (threads in c(0, 4)) {
+      got <- ph_read(f, threads = threads)
+      expect_identical(got$data, list(x = x, none = none), info = paste(values, threads))
+      expect_identical(got$chunks, pw_split_chunks(1 + (length(pw_runs(!is.na(x))) + 4 + 8 * values <= 148)), info = values)
+    }
+  }
+})
+
+test_that("a chunk of every kind of page keeps its values beside BYTE_STREAM_SPLIT pages without one", {
+  skip_if_no_gpu()
+  plain <- function(x) writeBin(x[!is.na(x)], raw(), endian = "little")
+  none <- function(n) rep(NA_real_, n)
+  dictionary <- c(1.5, -2.25, 1e300)
+  codes <- replace(rep(1:3, length.out = 500), c(1, 77, 500), NA)
+  x <- list(dictionary[codes], none(300), none(400), c(none(9), 1:90 / 8, NA), none(700), 1:250 / 16)
+  text <- replace(sprintf("t%d", 1:2250), c(5, 900:950), NA)
+  for (how in c("v1", "v2", "gzip")) {
+    v2 <- how == "v2"
+    pack <- if (how == "gzip") pw_gzip else identity
+    columns <- list(
+      x = list(type = 5, pages = list(
+        pw_dictionary(plain(dictionary), 3, pack),
+        pw_page(x[[1]], 8, c(as.raw(2), pw_runs(codes[!is.na(codes)] - 1L)), v2, pack = pack),
+        pw_page(x[[2]], 8, as.raw(2), v2, pack = pack),
+        pw_page(x[[3]], 9, raw(), v2, pack = pack),
+        pw_page(x[[4]], 9, pw_split(x[[4]][!is.na(x[[4]])]), v2, pack = pack),
+        pw_page(x[[5]], 9, raw(), v2, pack = pack, stats = raw(3000)),
+        pw_page(x[[6]], 0, plain(x[[6]]), v2, pack = pack))),
+      text = list(type = 6, converted = 0, pages = list(pw_page(text, 0, pw_strings(text[!is.na(text)]), v2, pack = pack)))
+    )
+    for (named in c(TRUE, FALSE)) {
+      f <- pw_write(columns, codec = if (how == "gzip") 2 else 0, named = named)
+      for (mode in c("rule", "all", "rewrite")) {
+        for (threads in c(0, 4)) {
+          got <- ph_read(f, mode, threads)
+          expect_identical(got$data, list(x = unlist(x), text = text), info = paste(how, named, mode, threads, got$message))
+        }
+      }
+    }
+  }
+})
+
+test_that("files with such pages are read without an open file, pinned memory or threads", {
+  skip_if_no_gpu()
+  files <- ph_file(c("split_empty_pages_v1_none", "split_empty_pages_v1_snappy", "duckdb_v2_empty_group"))
+  want <- lapply(files, function(f) ph_read(f)$data)
+  expect_true(all(lengths(want) > 0))
+  withr::defer(gpu_parquet_host_simulate("none"))
+  for (what in c("open", "pinned", "threads")) {
+    gpu_parquet_host_simulate(what)
+    for (k in seq_along(files)) {
+      for (mode in c("rule", "all")) {
+        for (threads in c(0, 4)) expect_identical(ph_read(files[k], mode, threads)$data, want[[k]], info = paste(what, k, mode, threads))
+      }
+    }
+  }
+})
+
+test_that("a read that starts again for such a page ends, whatever else is in the file, and leaves nothing on the GPU", {
+  skip_if_no_gpu()
+  plain <- function(x) writeBin(x, raw(), endian = "little")
+  column <- function(x, enc, values, pack = pw_gzip) list(type = 5, pages = list(pw_page(x, enc, values, pack = pack)))
+  none <- rep(NA_real_, 2000)
+  x <- 1:2000 / 8
+  # pages of two gzip members start a read again too
+  members <- function(b) c(pw_gzip(b[1:9000]), pw_gzip(b[-(1:9000)]))
+  both <- pw_write(list(none = column(none, 9, raw()), x = column(x, 0, plain(x), members)), codec = 2)
+  lz4 <- ph_file("split_empty_pages_v1_lz4")
+  invisible(ph_read(both))
+  before <- ph_used()
+  for (mode in c("rule", "all", "rewrite")) {
+    for (threads in c(0, 4)) {
+      info <- paste(mode, threads)
+      expect_identical(ph_read(both, mode, threads)$data, list(none = none, x = x), info = info)
+      expect_identical(ph_read(c(both, both), mode, threads, lazy = TRUE, query = function(t) tail(t, 2001))$data,
+                       list(none = rep(NA_real_, 2001), x = c(2000 / 8, x)), info = info)
+      expect_identical(ph_used(), before, info = info)
+      if (pw_split_chunks(1) == 0L) next
+      expect_match(ph_read(lz4, mode, threads, columns = c("f64", "id"))$message, "as in column 'f64'. Leave it out", fixed = TRUE)
+      expect_match(ph_read(c(lz4, lz4), mode, threads, columns = c("f64", "id", "i32"))$message,
+                   "as in columns 'f64', 'i32'. Leave them out", fixed = TRUE)
+      # (beside a file that the host can mend)
+      expect_match(ph_read(c(ph_file("split_empty_pages_v1_snappy"), lz4), mode, threads, columns = "f32")$message, "'f32'", fixed = TRUE)
+      expect_identical(ph_used(), before, info = info)
     }
   }
 })

@@ -51,7 +51,7 @@ struct HostBound {
 
 enum class HostUse {
     Alone,   // none: every chunk is libcudf's. One it would decompress in part is an error.
-    Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...)
+    Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...), and those of `split`
     Rule,    // those, and the ones estimated to be faster on the host
     All,     // every chunk with a codec the host has, as it is (tests)
     Rewrite  // as All, and every chunk of text that can be is rewritten (tests)
@@ -66,6 +66,8 @@ struct HostRequest {
     int64_t rows = std::numeric_limits<int64_t>::max();  // only the first ones, over all files
     std::vector<HostChunkId> several;  // the chunks libcudf would decompress in part, as far as known
     HostUse use = HostUse::Rule;
+    bool split = false;                // libcudf refused a BYTE_STREAM_SPLIT page: look for those without a value, and make
+                                       // their chunks (not with Alone)
     int threads = 0;                   // the most to use; 0: none but the caller's
 };
 
@@ -81,6 +83,7 @@ struct HostPages;  // one read's work
 struct HostPlan {
     std::shared_ptr<HostPages> work;  // null: nothing was changed
     bool taken = false;               // some chunk is made on the host
+    std::vector<std::string> split_columns;  // (with HostRequest::split) those it would be, but for their codec
 };
 
 // Turns `sources` and `metas` (libcudf's sources of the files and its parse of their footers) into
