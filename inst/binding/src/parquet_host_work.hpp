@@ -198,6 +198,7 @@ private:
 // A look at a file through a KB of it, for small pieces that lie close together. (4 KB made the look at
 // every page a third slower, 512 bytes made it two reads per gzip page.)
 constexpr size_t kWindow = 1024;
+constexpr size_t kFirstLook = 512;  // what header_at() wants to see of a header at first
 struct Window {
     Reader& reader;
     const File& file;
@@ -205,9 +206,10 @@ struct Window {
     size_t from = 0, to = 0;
     Buffer buf;
     Window(Reader& r, const File& f, size_t limit) : reader(r), file(f), end(limit) {}
+    bool has(size_t at, size_t n) const { return at >= from && at + n <= to; }
     // The `n` bytes at `at`, which are before the end.
     const uint8_t* get(size_t at, size_t n) {
-        if (at < from || at + n > to) {
+        if (!has(at, n)) {
             const size_t len = std::min(std::max(n, kWindow), end - at);
             to = 0;
             reader.read(file, at, len, buf.need(len));
@@ -220,7 +222,7 @@ struct Window {
 
 // Reads the header of the page at `at`, which is before the window's end; returns its length.
 inline size_t header_at(Window& w, size_t at, Page& pg) {
-    const uint8_t* p = w.get(at, std::min(size_t(512), w.end - at));
+    const uint8_t* p = w.get(at, std::min(kFirstLook, w.end - at));
     for (size_t n = w.left(at);; n = std::min(n * 16, w.end - at), p = w.get(at, n)) {
         try {
             return parse_page_header(p, n, pg);

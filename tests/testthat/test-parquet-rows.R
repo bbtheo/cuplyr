@@ -80,14 +80,17 @@ pw_gzip <- function(b) {
   close(con)
   readBin(to, raw(), file.size(to))
 }
-pw_dictionary <- function(values, n) {
-  size <- pw_int(length(values))
-  head <- pw_struct(`1` = pw_int(2), `2` = size, `3` = size, `7` = pw_struct(`1` = pw_int(n), `2` = pw_int(0)))
-  list(bytes = c(head[[2L]], values), rows = 0, enc = 0)
+pw_dictionary <- function(values, n, pack = identity) {
+  body <- pack(values)
+  head <- pw_struct(`1` = pw_int(2), `2` = pw_int(length(values)), `3` = pw_int(length(body)),
+                    `7` = pw_struct(`1` = pw_int(n), `2` = pw_int(0)))
+  list(bytes = c(head[[2L]], body), rows = 0, enc = 0, unc = length(head[[2L]]) + length(values))
 }
 
-# `columns`: a named list of list(type, converted, pages), one row group. `codec`: that of the pages.
-pw_write <- function(columns, codec = 0, envir = parent.frame()) {
+# `columns`: a named list of list(type, converted, pages), one row group. `codec`: that of the pages. `named`: does the
+# footer name the dictionaries? Else it gives their places as those of the first data pages, as Polars did before
+# February 2026 and parquet-mr 1.8.
+pw_write <- function(columns, codec = 0, named = TRUE, envir = parent.frame()) {
   path <- withr::local_tempfile(fileext = ".parquet", .local_envir = envir)
   out <- charToRaw("PAR1")
   chunks <- list()
@@ -102,8 +105,8 @@ pw_write <- function(columns, codec = 0, envir = parent.frame()) {
     chunks[[name]] <- pw_struct(`2` = pw_int(at, 6), `3` = pw_struct(
       `1` = pw_int(col$type), `2` = pw_list(lapply(unique(c(3, vapply(col$pages, `[[`, 1, "enc"))), pw_int)),
       `3` = pw_list(list(pw_bytes(charToRaw(name)))), `4` = pw_int(codec), `5` = pw_int(rows, 6), `6` = unc, `7` = size,
-      `9` = pw_int(at + if (dictionary) length(col$pages[[1L]]$bytes) else 0, 6),
-      `11` = if (dictionary) pw_int(at, 6)))
+      `9` = pw_int(at + if (dictionary && named) length(col$pages[[1L]]$bytes) else 0, 6),
+      `11` = if (dictionary && named) pw_int(at, 6)))
     out <- c(out, bytes)
   }
   schema <- c(
@@ -645,6 +648,112 @@ test_that("a footer without page counts costs one page header, and one per colum
       # the disk is asked for the other 29 before the next one is waited for (and then for the chunks)
       if (what == "ten") expect_identical(counts[["read_ahead"]] >= 29, cold, info = info)
     }
+  }
+})
+
+test_that("the page headers of all columns replace what the first one said of them", {
+  skip_if_no_gpu()
+  # The largest chunk has ten pages and speaks for pages. The others have one each: all of it would have to be read.
+  n <- 20000L
+  set.seed(412)
+  d <- as.data.frame(lapply(setNames(1:30, sprintf("x%02d", 1:30)), function(j) round(rnorm(n), 2)))
+  f <- pw_write(Map(function(x, rows) {
+    list(type = 5, pages = lapply(seq(1, n, rows), function(k) {
+      v <- x[k:(k + rows - 1)]
+      pw_page(v, 0, writeBin(v, raw(), endian = "little"), pack = pw_gzip)
+    }))
+  }, d, c(n / 10, rep(n, 29))), codec = 2)
+  withr::local_options(cuplyr.parquet_host_threads = 1)
+  parquet_footer_counts(reset = TRUE)
+  got <- pw_run(f, function(x) tail(x, 3), "rule")
+  expect_identical(got[c("data", "route")], list(data = `rownames<-`(tail(d, 3), NULL), route = "file"))
+  # (with the first guess the pages would be read, and given up)
+  expect_identical(parquet_footer_counts()[c("rows_header", "pages_stopped")], c(rows_header = 30, pages_stopped = 0))
+})
+
+# 30 columns of 80,000 rows with 100 different strings of about `chars` characters, the indices in one page or in ten.
+pw_few <- function(n, chars) {
+  set.seed(412)
+  lapply(setNames(1:30, sprintf("s%02d", 1:30)), function(j) {
+    words <- vapply(1:100, function(i) paste(sample(c(letters, 0:9), chars, TRUE), collapse = ""), "")
+    list(words = words, codes = sample.int(100L, n, TRUE))
+  })
+}
+pw_few_file <- function(d, rows, named, envir = parent.frame()) {
+  pw_write(lapply(d, function(x) {
+    list(type = 6, converted = 0, pages = c(
+      list(pw_dictionary(pw_strings(x$words), 100, pw_gzip)),
+      lapply(seq(1, length(x$codes), rows), function(k) {
+        v <- x$codes[k:(k + rows - 1)]
+        pw_page(v, 8, c(as.raw(8), pw_varint(rows / 4 + 1), as.raw(v - 1L)), pack = pw_gzip)
+      })))
+  }), codec = 2, named = named, envir = envir)
+}
+
+test_that("where the first page is a dictionary that the footer doesn't name, the page behind it is asked", {
+  skip_if_no_gpu()
+  n <- 80000L
+  dir <- ph_disk_dir()
+  queries <- list(head = function(x) head(x, 3), tail = function(x) tail(x, 3), slice = function(x) slice(x, c(1, 80000)))
+  withr::local_options(cuplyr.parquet_host_threads = 1)
+  for (chars in c(3, 100)) {  # (the longer dictionaries end past the KB that is read with their headers)
+    d <- pw_few(n, chars)
+    want <- as.data.frame(lapply(d, function(x) x$words[x$codes]))
+    for (what in c("one", "ten")) {
+      for (named in c(TRUE, FALSE)) {
+        f <- file.path(dir, paste(what, named, chars, sep = "_"))
+        file.copy(pw_few_file(d, if (what == "one") n else n / 10, named), f)
+        places <- ph_places(readBin(f, raw(), 1e8))
+        expect_identical(c("dictionary_page_offset", "page_count_1") %in% names(places), c(named, FALSE))
+        for (query in names(queries)) for (cold in c(FALSE, TRUE)) {
+          info <- paste(chars, what, named, query, cold)
+          if (cold && !ph_evict(f)) skip("the file couldn't be dropped from the page cache")
+          parquet_footer_counts(reset = TRUE)
+          got <- pw_run(f, queries[[query]], "rule")
+          counts <- parquet_footer_counts()
+          expect_identical(got$data, `rownames<-`(as.data.frame(queries[[query]](want)), NULL), info = info)
+          # as with a footer that names it, but for the one header more
+          expect_identical(got$route, if (what == "ten") "pages" else "file", info = info)
+          expect_identical(counts[["pages_stopped"]], 0, info = info)
+          expect_identical(counts[["rows_header"]], (if (what == "ten") 30 else 1) * (if (named) 1 else 2), info = info)
+          # the disk is asked for the second places too before one of them is waited for (and then for the chunks, as one)
+          if (what == "ten") {
+            expect_identical(counts[["read_ahead"]], if (cold) 29 * (if (!named && chars == 100) 2 else 1) + 1 else 0, info = info)
+          }
+        }
+      }
+    }
+  }
+})
+
+test_that("a first page that is a dictionary is only passed if there is a data page behind it", {
+  skip_if_no_gpu()
+  # Not for libcudf: NULL is what sends a file to it.
+  n <- 80000L
+  x <- pw_few(n, 3)[[1L]]
+  dictionary <- pw_dictionary(pw_strings(x$words), 100, pw_gzip)
+  data <- lapply(seq(1, n, n / 10), function(k) {
+    pw_page(x$codes[k:(k + n / 10 - 1)], 8, c(as.raw(8), pw_varint(n / 40 + 1), as.raw(x$codes[k:(k + n / 10 - 1)] - 1L)), pack = pw_gzip)
+  })
+  headers <- function(pages) {
+    f <- pw_write(setNames(rep(list(list(type = 6, converted = 0, pages = pages)), 20), sprintf("s%02d", 1:20)), codec = 2, named = FALSE)
+    parquet_footer_counts(reset = TRUE)
+    got <- gpu_parquet_read_pages(f, list(as.double(n), n - 3, as.double(n)), rep("STRING", 20), vector("list", 20), sprintf("s%02d", 1:20), rep("STRING", 20), 1, FALSE)
+    c(read = !is.null(got), parquet_footer_counts()[c("rows_header", "pages_stopped")])
+  }
+  expect_identical(headers(c(list(dictionary), data)), c(read = 1, rows_header = 40, pages_stopped = 0))
+  # two of them
+  expect_identical(headers(c(list(dictionary, dictionary), data)), c(read = 0, rows_header = 2, pages_stopped = 0))
+  # one that ends where the chunk does, or past it, or that is larger than all of the chunk
+  other <- function(comp, unc) {
+    out <- dictionary
+    out$bytes <- c(pw_struct(`1` = pw_int(2), `2` = pw_int(unc), `3` = pw_int(comp), `7` = pw_struct(`1` = pw_int(100), `2` = pw_int(0)))[[2L]],
+                   raw(1000))
+    out
+  }
+  rest <- sum(lengths(lapply(data, `[[`, "bytes")))
+  for (bad in list(other(1000 + rest, 2000), other(1001 + rest, 2000), other(2^31 - 1, 2000), other(1000, 2^31 - 1))) {
+    expect_identical(headers(c(list(bad), data)), c(read = 0, rows_header = 1, pages_stopped = 0))
   }
 })
 

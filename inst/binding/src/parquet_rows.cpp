@@ -138,6 +138,7 @@ struct Task {
     const Group* group;
     Column* column;
     double pages;        // data pages, about; 0: the footer doesn't say
+    double dict;         // bytes of the dictionary, uncompressed, about; 0: none, or the footer doesn't name it
     double ms = 0;       // estimated, on one thread
     bool whole = false;  // is it read in one go, or page by page?
     rows::Out out;
@@ -185,9 +186,10 @@ double levels_ms(const std::vector<Column>& cols) {
 
 // A page with so many bytes and rows, or a dictionary of so many strings. (All strings of a factor are looked up, whichever
 // rows are wanted: those of the dictionary, or those of the page where there is none.)
-double page_ms(const FooterChunk& chunk, const Column& c, double bytes, double rows, double strings) {
-    const PageCost cost = page_cost(chunk);
-    const bool coded = chunk.data_at > chunk.at;
+double page_ms(const Task& t, double bytes, double rows, double strings) {
+    const Column& c = *t.column;
+    const PageCost cost = page_cost(*t.chunk);
+    const bool coded = t.dict > 0;
     const double finds = c.kind.make == rows::Make::Factor ? strings + (coded ? 0 : rows) : 0;
     return cost.each + cost.mb * bytes / 1e6 + (coded || c.kind.physical == rows::kBytes ? kCodedRowMs : kRowMs) * rows + kFindMs * finds;
 }
@@ -195,7 +197,7 @@ double page_ms(const FooterChunk& chunk, const Column& c, double bytes, double r
 // Sets a chunk's `ms` and `whole`, by its data pages (about equally large) that hold wanted rows.
 void estimate(Task& t, bool cold) {
     const FooterChunk& c = *t.chunk;
-    const double dict = double(c.data_at - c.at) / double(c.len) * double(c.unc), data = double(c.unc) - dict;
+    const double dict = t.dict, data = double(c.unc) - dict;
     const double pages = std::max(1.0, t.pages), rows = std::max(1.0, double(t.group->rows) / pages);
     const auto& ranges = t.group->ranges;
     double hit = 0, last = -1;
@@ -211,7 +213,7 @@ void estimate(Task& t, bool cold) {
     const double whole = mb + (cold ? kColdHeaderMs / 20 : 0), apart = headers + mb * (dict + data * hit / pages) / double(c.unc);
     t.whole = whole <= apart || size_t(c.len) <= kWholeChunk;
     t.ms = kChunkMs + (t.whole ? whole : apart) + kRangeMs * double(t.group->ranges.size()) +
-           page_ms(c, *t.column, dict, 0, std::min(t.column->n_levels, dict / 8)) + hit * page_ms(c, *t.column, data / pages, rows, 0) +
+           page_ms(t, dict, 0, std::min(t.column->n_levels, dict / 8)) + hit * page_ms(t, data / pages, rows, 0) +
            (t.column->kind.make == rows::Make::Text ? kMadeTextMs : kMadeMs) * double(t.group->count);
 }
 
@@ -228,7 +230,7 @@ double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, 
     double page = 0, host = 0, host_page = 0, indices = 0, dict = 0, rewrite_coded = 0, strings = 0, chars = 0, rewrite = 0;
     for (const Task& t : tasks) {
         const FooterChunk& c = *t.chunk;
-        const bool text = t.column->kind.physical == rows::kBytes, coded = c.data_at > c.at;
+        const bool text = t.column->kind.physical == rows::kBytes, coded = t.dict > 0;
         const double mb = double(c.unc) / 1e6, packed = double(c.len) / 1e6;
         const double each = t.pages > 0 ? 1 / t.pages : 0;  // (0: not known, so they may be small)
         double one = 0;
@@ -239,7 +241,7 @@ double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, 
         default: ms += 0.12 * mb;
         }
         const double anew = 0.13 * mb + 2.6e-6 * double(c.values);  // (with its decompression)
-        const double dict_mb = mb * double(c.data_at - c.at) / double(c.len);
+        const double dict_mb = t.dict / 1e6;
         if (t.column->kind.make == rows::Make::Factor) {
             ms += 1.2e-6 * double(c.values) * (coded ? std::clamp((dict_mb - 0.1) / 0.2, 0.0, 1.0) : 1);
         }
@@ -273,7 +275,7 @@ public:
     // `spent`: the work of all threads so far, by the estimate's measure but with the sizes that the page headers say. Past
     // `most` it isn't worth it.
     Source(Hand& h, const File& f, const Task& t, std::atomic<double>& spent, double most)
-        : h_(h), file_(f), chunk_(*t.chunk), column_(*t.column), codec_(Compression(t.chunk->codec)), spent_(spent), most_(most),
+        : h_(h), file_(f), task_(t), codec_(Compression(t.chunk->codec)), spent_(spent), most_(most),
           window_(h.reader, f, size_t(t.chunk->at + t.chunk->len)) {
         if (!t.whole) return;
         const FooterChunk& c = *t.chunk;
@@ -298,8 +300,7 @@ public:
 private:
     Hand& h_;
     const File& file_;
-    const FooterChunk& chunk_;
-    const Column& column_;
+    const Task& task_;
     Compression codec_;
     std::atomic<double>& spent_;
     double most_;
@@ -310,7 +311,7 @@ private:
     const uint8_t* page(const Page& pg, const uint8_t*& in, Buffer& read, Buffer& raw) {
         const size_t n = pg.comp - pg.raw, want = pg.unc - pg.raw;
         if (pg.packed && codec_ != Compression::UNCOMPRESSED ? want / most_per_byte(codec_) > n : want != n) throw PageError{"a page of an impossible size"};
-        const double ms = page_ms(chunk_, column_, double(want), double(pg.kind == 7 ? 0 : pg.values),
+        const double ms = page_ms(task_, double(want), double(pg.kind == 7 ? 0 : pg.values),
                                   double(pg.kind == 7 ? pg.strings : 0));
         if (spent_.fetch_add(ms, std::memory_order_relaxed) + ms > most_) {
             parquet_counts().pages_stopped.fetch_add(1, std::memory_order_relaxed);
@@ -514,7 +515,8 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
                 !(can_decode(codec) || codec == Compression::UNCOMPRESSED)) throw NotHere{};
             if (c.type != physical && !rows::kind_of(req.types[j], int(c.type), req.targets[j], cols[j].kind)) throw NotHere{};
             physical = c.type;
-            tasks.push_back({&c, &g, &cols[j], double(c.pages), 0, false, {}});
+            const double dict = double(c.data_at - c.at) / double(c.len) * double(c.unc);
+            tasks.push_back({&c, &g, &cols[j], double(c.pages), dict, 0, false, {}});
         }
     }
 
@@ -589,47 +591,81 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     if (!still) throw NotHere{};
     if (!unsaid.empty()) {
         const auto file_of = [&](const Task& t) -> const File& { return files[t.group->file]; };
-        const auto first_page = [&](const Task& t) {
-            Window w(reader, file_of(t), size_t(t.chunk->at + t.chunk->len));
-            Page pg;
-            header_at(w, size_t(t.chunk->data_at), pg);
-            parquet_counts().rows_header.fetch_add(1, std::memory_order_relaxed);
-            return pg;
+        // The header of a chunk's first data page. Some older writers (Polars before February 2026, parquet-mr 1.8) don't name
+        // the dictionary and give its place as that page's. Then the page comes behind it.
+        struct Look {
+            Task* of;
+            Window w;
+            size_t at;        // of the header
+            double dict = 0;  // such a dictionary's part of the chunk, uncompressed
+            Page pg{};
+            bool behind() const { return pg.kind == 7; }  // is the page still to be looked at, at `at`?
         };
-        const auto set_pages = [&](Task* of, auto&& number) {
+        const auto read = [&](Look& l) {
+            const FooterChunk& c = *l.of->chunk;
+            const size_t in = l.at + header_at(l.w, l.at, l.pg);
+            parquet_counts().rows_header.fetch_add(1, std::memory_order_relaxed);
+            if (!l.behind()) return;
+            // (one dictionary, at the very start, and with something behind it)
+            if (l.at != size_t(c.at) || l.pg.comp >= l.w.end - in || l.pg.unc >= size_t(c.unc)) throw NotHere{};
+            l.dict = double(l.pg.unc) / double(c.unc), l.at = in + l.pg.comp;
+        };
+        const auto first_page = [&](Task* of) {
+            const FooterChunk& c = *of->chunk;
+            Look l{of, Window(reader, file_of(*of), size_t(c.at + c.len)), size_t(c.data_at)};
+            read(l);
+            return l;
+        };
+        const auto set_pages = [&](Task* of, const Look& l, auto&& number) {
             for (Task* t = of; t < of + groups.size(); ++t) {
-                if (t->chunk->pages == 0) t->pages = std::max(1.0, number(*t));
+                const FooterChunk& c = *t->chunk;
+                if (c.pages != 0) continue;
+                if (c.data_at == c.at) t->dict = l.dict * double(c.unc);
+                t->pages = std::max(1.0, number(*t));
             }
+        };
+        const auto prefetch = [&](const Task& t, size_t at) {
+            reader.prefetch(file_of(t), at, kWindow);
+            parquet_counts().read_ahead.fetch_add(1, std::memory_order_relaxed);
         };
         // (Asked before a header is read, which brings in what follows it. And of the last column: the check of the file has
         // read its first bytes, and with them the kernel took the first columns' too.)
         const Task& last = *unsaid.back();
         const bool away = unsaid.size() > 1 && reader.absent(file_of(last), size_t(last.chunk->data_at));
-        // A disk takes 0.05 ms for each of them. So the first page of the largest chunk speaks for all columns, by its rows,
-        // and if that is a no it stays at one.
-        const Task* const large = *std::max_element(unsaid.begin(), unsaid.end(),
+        // A disk takes 0.05 ms for each of them. So the first page of the largest chunk speaks for all columns, by its rows and
+        // by the dictionary before it (the others are smaller, so mostly they have one too), and if that is a no it stays at one.
+        Task* const large = *std::max_element(unsaid.begin(), unsaid.end(),
             [](const Task* a, const Task* b) { return a->chunk->unc < b->chunk->unc; });
-        const Page of_large = first_page(*large);
+        Look of_large = first_page(large);
+        if (of_large.behind()) read(of_large);
         if (unsaid.size() > 1) {
-            const double rows = std::max(1.0, double(of_large.values));
-            for (Task* const of : unsaid) set_pages(of, [&](const Task& t) { return double(t.group->rows) / rows; });
+            const double rows = std::max(1.0, double(of_large.pg.values));
+            for (Task* const of : unsaid) set_pages(of, of_large, [&](const Task& t) { return double(t.group->rows) / rows; });
             work = pages_ms(), room = spare();
             if (work > room) throw NotHere{};
         }
         // Else the disk is asked for the others before the first of them is waited for.
         if (away) {
             for (const Task* const of : unsaid) {
-                if (of == large) continue;
-                reader.prefetch(file_of(*of), size_t(of->chunk->data_at), kWindow);
-                parquet_counts().read_ahead.fetch_add(1, std::memory_order_relaxed);
+                if (of != large) prefetch(*of, size_t(of->chunk->data_at));
             }
         }
-        for (Task* const of : unsaid) {
-            const double unc = std::max(1.0, double((of == large ? of_large : first_page(*of)).unc));
-            set_pages(of, [&](const Task& t) {
-                const FooterChunk& c = *t.chunk;
-                return double(c.unc) * double(c.at + c.len - c.data_at) / double(c.len) / unc;
-            });
+        std::vector<Look> looks;
+        looks.reserve(unsaid.size());
+        for (Task* const of : unsaid) looks.push_back(of == large ? std::move(of_large) : first_page(of));
+        // And so for the pages behind dictionaries that didn't come with the header: two waits for all of the columns, not two
+        // for each. (Here cold() may ask: the header is read next anyway.)
+        const auto far = [](const Look& l) { return l.behind() && !l.w.has(l.at, std::min(kFirstLook, l.w.end - l.at)); };
+        const auto one = std::find_if(looks.begin(), looks.end(), far);
+        if (one != looks.end() && (away || reader.cold(file_of(*one->of), one->at, 1))) {
+            for (const Look& l : looks) {
+                if (far(l)) prefetch(*l.of, l.at);
+            }
+        }
+        for (Look& l : looks) {
+            if (l.behind()) read(l);
+            const double unc = std::max(1.0, double(l.pg.unc));
+            set_pages(l.of, l, [&](const Task& t) { return (double(t.chunk->unc) - t.dict) / unc; });
         }
         work = pages_ms(), room = spare();
     }

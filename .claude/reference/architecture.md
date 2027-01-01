@@ -1024,10 +1024,18 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     `gpu_slice_ranges()` then maps `slice()`'s positions to the rows that came.
   - *The choice* (`estimate()`, `groups_ms()`): estimated times, fitted on an RTX 5070 and a desktop CPU. Refit with
     `parquet_rows_route("pages")` against `("groups")`. Where a footer doesn't say how many pages a chunk has, that
-    is taken for one, and only if that speaks against pages are page headers read. First one, of the largest chunk: its
+    is taken for one, and only if that speaks against pages are page headers read, in the first row group with wanted rows
+    and only for columns over 64 KB uncompressed there (a smaller one stays at one page). First one, of the largest chunk: its
     rows stand for the pages of all columns, and if the pages lose by that, it stays at one (a gain can be missed where
     other columns have more pages than that one). Else one per column, and a cold disk is asked for all of them before the next is
-    waited for: one after the other they took 0.05 ms each, with 300 columns as long as the whole read. Work is counted while
+    waited for: one after the other they took 0.05 ms each, with 300 columns as long as the whole read.
+    Some older writers (Polars before February 2026, parquet-mr 1.8) don't name a chunk's dictionary and give its place as
+    that of the first data page. There the first page is the dictionary, so the header behind it is read too and says how many
+    pages there are; how large the dictionary is (`Task::dict`, from the footer otherwise) its own header says. If the largest
+    chunk has one, the first guess gives all columns one. Headers that lie past the KB read with the first ones are asked of a
+    cold disk all at once as well: two waits for all columns, not two for each. Anything but one dictionary with a data page
+    behind it goes to the row groups. Where no header is read, such a chunk counts as one without a dictionary.
+    Work is counted while
     pages are read, by the sizes their headers say: past 1.25 times what the row groups would take, and the time the levels'
     table took, the read stops and goes there (what was done is lost then, so not for a little).
     Snappy has no fixed cost per MB: it takes time by the pairs of copies a page is made of, and
