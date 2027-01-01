@@ -21,11 +21,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace cuplyr {
@@ -109,7 +110,37 @@ void with_conversion(Make m, F&& f) {
 }
 
 // The levels of a factor and their codes, from 1.
-using Levels = std::unordered_map<std::string_view, int32_t>;
+// One table of twice as many places or more, each empty or with a code and a part of its string's hash. (A
+// std::unordered_map takes 2.5 times as long to make, and leaves the heap in as many pieces as there are levels.)
+class Levels {
+public:
+    explicit Levels(std::vector<std::string_view> names) : names_(std::move(names)), places_(std::bit_ceil(2 * names_.size() + 2)) {
+        for (size_t i = 0; i < names_.size(); ++i) {
+            const uint64_t hash = hash_of(names_[i]);
+            Place& p = places_[at(names_[i], hash)];
+            if (p.code == 0) p = {uint32_t(hash >> 32), int32_t(i) + 1};
+        }
+    }
+    // 0: no level.
+    int32_t code(std::string_view s) const { return places_[at(s, hash_of(s))].code; }
+
+private:
+    struct Place {
+        uint32_t hash = 0;
+        int32_t code = 0;
+    };
+    std::vector<std::string_view> names_;
+    std::vector<Place> places_;
+    static uint64_t hash_of(std::string_view s) { return std::hash<std::string_view>{}(s); }
+    // The place that has `s`, else the empty one where it belongs.
+    size_t at(std::string_view s, uint64_t hash) const {
+        const size_t last = places_.size() - 1;
+        for (size_t i = size_t(hash) & last;; i = (i + 1) & last) {
+            const Place& p = places_[i];
+            if (p.code == 0 || (p.hash == uint32_t(hash >> 32) && names_[size_t(p.code) - 1] == s)) return i;
+        }
+    }
+};
 
 // Characters one after the other, in memory that isn't cleared.
 class Chars {
@@ -330,8 +361,7 @@ public:
         if (k.make != Make::Factor) return;
         codes.resize(n);
         for (uint32_t i = 0; i < n; ++i) {
-            const auto hit = levels->find(string(i));
-            codes[i] = hit == levels->end() ? 0 : hit->second;
+            codes[i] = levels->code(string(i));
             strangers = strangers || codes[i] == 0;
         }
     }
@@ -507,9 +537,8 @@ inline void read_page(const Data& d, const Kind& k, const Levels* levels, int64_
             }
             if (k.make != Make::Factor) break;
             for (size_t i = 0; i < n; ++i) {
-                const auto hit = levels->find({reinterpret_cast<const char*>(d.p + s.at[i]), s.len[i]});
-                if (hit == levels->end()) throw PageError{"a string that is no level of the factor"};
-                s.code[i] = hit->second;
+                s.code[i] = levels->code({reinterpret_cast<const char*>(d.p + s.at[i]), s.len[i]});
+                if (s.code[i] == 0) throw PageError{"a string that is no level of the factor"};
             }
             break;
         default: break;

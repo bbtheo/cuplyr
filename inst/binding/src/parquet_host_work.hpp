@@ -17,6 +17,7 @@
 
 #include <cuda_runtime.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -151,6 +152,19 @@ public:
         }
 #endif
         return false;
+    }
+    // Is the byte at `off` surely not in the page cache? Unlike cold() this makes the kernel fetch nothing, but it says no for
+    // a file of someone else's too.
+    bool absent(const File& f, size_t off) {
+        open(f);
+        const size_t page = size_t(::sysconf(_SC_PAGESIZE));
+        if (fd_ < 0 || off >= f.size) return false;
+        void* const at = ::mmap(nullptr, page, PROT_READ, MAP_SHARED, fd_, off_t(off / page * page));
+        if (at == MAP_FAILED) return false;
+        unsigned char in = 1;
+        const bool out = ::mincore(at, page, &in) == 0 && !(in & 1);
+        ::munmap(at, page);
+        return out;
     }
     // Asks the disk for a range, and doesn't wait. In pieces: the kernel cuts each request to its read-ahead
     // window (128 KB unless set otherwise) and forgets the rest. (Without a look at whether it is there: cold()

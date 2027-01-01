@@ -85,9 +85,11 @@ scan_below_rows <- function(node) {
       length(.subset2(scan, "predicates")) > 0L) {
     return(NULL)
   }
-  files <- .subset2(scan, "file_names")
-  read <- .subset2(scan, "columns") %||% files
-  if (all(.subset2(scan, "file_types")[match(read, files)] %in% scan_quiet_types)) scan
+  types <- .subset2(scan, "file_types")
+  if (!is.null(columns <- .subset2(scan, "columns"))) {
+    types <- types[match(columns, .subset2(scan, "file_names"))]
+  }
+  if (all(types %in% scan_quiet_types)) scan
 }
 
 # explain()'s words for it.

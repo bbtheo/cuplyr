@@ -170,9 +170,18 @@ PageCost page_cost(const FooterChunk& c) {
 constexpr double kChunkMs = 0.0025, kHeaderMs = 0.001, kColdHeaderMs = 0.1, kReadMB = 0.1, kColdMB = 0.25;
 constexpr double kRowMs = 0.6e-6, kCodedRowMs = 1.6e-6, kRangeMs = 1.5e-5, kMadeMs = 1.5e-6, kMadeTextMs = 5e-6,
                  kFindMs = 2.8e-5;
-// All of it: at least this; what another thread adds to the first (on a slower core, as many computers have them); the
-// upload, by MB; a level of a factor, to be found by its text.
-constexpr double kPagesMs = 0.4, kHelper = 0.85, kSendMB = 0.15, kLevelMs = 1.2e-4;
+// All of it: at least this, and by column; what another thread adds to the first (on a slower core, as many computers have
+// them); the upload, by MB.
+constexpr double kPagesMs = 0.4, kPagesColumnMs = 0.001, kHelper = 0.85, kSendMB = 0.15;
+// The table in which a factor's strings are looked up, by how much longer it takes than what the GPU makes of the levels. Up to
+// kFewLevels that is nothing. (rows::Levels takes 1.5e-5 to 3e-5 ms for a level in all, so this is on the safe side: the row
+// groups are read from about 100,000 levels on, where the pages would do for a few more.)
+constexpr double kLevelMs = 5e-5, kFewLevels = 15000;
+double levels_ms(const std::vector<Column>& cols) {
+    double ms = 0;
+    for (const Column& c : cols) ms += kLevelMs * std::max(0.0, c.n_levels - kFewLevels);
+    return ms;
+}
 
 // A page with so many bytes and rows, or a dictionary of so many strings. (All strings of a factor are looked up, whichever
 // rows are wanted: those of the dictionary, or those of the page where there is none.)
@@ -207,15 +216,16 @@ void estimate(Task& t, bool cold) {
 }
 
 // What the read of the same row groups takes, rather less than more: a base; the chunks of the footers, and of those row
-// groups; columns; files; a level of a factor; by codec an MB in the file and one of what it holds. And what a single thread of
-// the GPU goes through, of which only the longest counts: a page to decompress (by its pairs in snappy, else by its MB; at
-// most the time in which the host would do it); the most indices of text in a page; the largest dictionary of text; the strings of a page
-// that has them itself. Instead of the last two the host may rewrite all such chunks (parquet_host_pages.cpp). Its time doesn't
-// differ much from one computer to the next, and a slower GPU than the one this was fitted on (an RTX 5070) makes it too
-// little, so that row groups are read where the pages were a bit faster.
-double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, size_t footer_chunks, double levels, bool cold) {
-    double ms = 1.2 + 0.0005 * double(footer_chunks + tasks.size()) + 0.006 * double(n_cols) + 0.02 * double(n_files) + 1.2e-4 * levels;
-    double page = 0, indices = 0, dict = 0, rewrite_coded = 0, strings = 0, chars = 0, rewrite = 0;
+// groups; columns; files; by codec an MB in the file and one of what it holds; a row of a factor of many strings, for the
+// string of each row is looked up among the levels (a part of the time from a dictionary of 0.1 MB on, all of it from 0.3 MB).
+// And what a single thread of the GPU goes through, of which only the longest counts: a page to decompress (by its pairs in
+// snappy, else by its MB; at most the time in which the host's `threads` would do them all); the most indices of text in a page; the largest
+// dictionary of text; the strings of a page that has them itself. Instead of the last two the host may rewrite all such chunks
+// (parquet_host_pages.cpp). Its time doesn't differ much from one computer to the next, and a slower GPU than the one this was
+// fitted on (an RTX 5070) makes it too little, so that row groups are read where the pages were a bit faster.
+double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, size_t footer_chunks, int threads, bool cold) {
+    double ms = 1.2 + 0.0005 * double(footer_chunks + tasks.size()) + 0.006 * double(n_cols) + 0.02 * double(n_files);
+    double page = 0, host = 0, host_page = 0, indices = 0, dict = 0, rewrite_coded = 0, strings = 0, chars = 0, rewrite = 0;
     for (const Task& t : tasks) {
         const FooterChunk& c = *t.chunk;
         const bool text = t.column->kind.physical == rows::kBytes, coded = c.data_at > c.at;
@@ -229,17 +239,24 @@ double groups_ms(const std::vector<Task>& tasks, size_t n_cols, size_t n_files, 
         default: ms += 0.12 * mb;
         }
         const double anew = 0.13 * mb + 2.6e-6 * double(c.values);  // (with its decompression)
+        const double dict_mb = mb * double(c.data_at - c.at) / double(c.len);
+        if (t.column->kind.make == rows::Make::Factor) {
+            ms += 1.2e-6 * double(c.values) * (coded ? std::clamp((dict_mb - 0.1) / 0.2, 0.0, 1.0) : 1);
+        }
         if (text && !coded) {
             strings = std::max(strings, 7e-5 * double(c.values) * each), chars += 0.08 * mb, rewrite += anew;
         } else {
             page = std::max(page, one);
+            const double unpack = page_cost(c).mb * mb;
+            host += unpack, host_page = std::max(host_page, unpack * each);
         }
         if (text && coded && t.pages > 0) {
             indices = std::max(indices, 1.6e-5 * double(c.values) * each);
-            dict = std::max(dict, 7 * mb * double(c.data_at - c.at) / double(c.len)), rewrite_coded += anew / 2;
+            dict = std::max(dict, 7 * dict_mb), rewrite_coded += anew / 2;
         }
         if (cold) ms += 0.1 * packed;  // (the disk works beside it)
     }
+    page = std::min(page, std::max(host_page, host / (1 + kHelper * (threads - 1))));  // (a thread takes a page at least)
     return ms + page + indices + std::min(dict, rewrite_coded) + std::min(strings + chars, rewrite);
 }
 
@@ -295,7 +312,10 @@ private:
         if (pg.packed && codec_ != Compression::UNCOMPRESSED ? want / most_per_byte(codec_) > n : want != n) throw PageError{"a page of an impossible size"};
         const double ms = page_ms(chunk_, column_, double(want), double(pg.kind == 7 ? 0 : pg.values),
                                   double(pg.kind == 7 ? pg.strings : 0));
-        if (spent_.fetch_add(ms, std::memory_order_relaxed) + ms > most_) throw NotHere{};
+        if (spent_.fetch_add(ms, std::memory_order_relaxed) + ms > most_) {
+            parquet_counts().pages_stopped.fetch_add(1, std::memory_order_relaxed);
+            throw NotHere{};
+        }
         if (whole_) {
             in = whole_ + (pg.in - from_);
         } else {
@@ -317,7 +337,7 @@ void read_task(Task& t, const std::vector<File>& files, Source::Hand& h, std::at
 
 // ---------------------------------------------------------------- the upload
 
-cudf::type_id device_type(const std::string& target) {
+cudf::type_id device_type(std::string_view target) {
     using cudf::type_id;
     static constexpr std::pair<const char*, type_id> known[] = {
         {"BOOL8", type_id::BOOL8}, {"INT32", type_id::INT32}, {"INT64", type_id::INT64}, {"FLOAT64", type_id::FLOAT64},
@@ -402,10 +422,12 @@ SharedColumn device_column(const Column& c, cudf::type_id id, size_t n, const Pa
 constexpr size_t kMostExpected = size_t(64) << 20;  // bytes of text that room is made for at first
 
 struct Request {
-    std::vector<std::string> paths, targets, names, types;
-    std::vector<SEXP> levels;  // of the factors, by column; else null
+    std::vector<std::string> paths;
+    std::vector<std::string_view> targets, names, types;  // (R's strings, or its translations of them)
+    std::vector<SEXP> levels;                             // of the factors, by column; else null
     int threads;
-    bool always;  // whatever it costs
+    bool always;                        // whatever it costs
+    std::vector<WalkedFooter>* walked;  // by path, for this to take; null: none
 };
 
 std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want) {
@@ -430,11 +452,21 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
         if (!files.back().id.known) throw NotHere{};
         files.back().size = size_t(files.back().id.st.st_size);
     }
-    std::vector<FooterInfo> info(n_files);
-    std::vector<FooterPlaces> places(n_files);
-    each_index(n_files < 4 ? 1 : threads, n_files, [&](size_t i) { info[i] = parquet_open_footer(files[i].path, places[i]); });
+    // (those walked a moment ago, when the files were checked, will do until something is read by them)
+    std::vector<WalkedFooter> walked, opened(n_files);
+    if (req.walked) walked.swap(*req.walked);
+    std::vector<const WalkedFooter*> footers(n_files);
+    each_index(n_files < 4 ? 1 : threads, n_files, [&](size_t i) {
+        footers[i] = walked.empty() ? &opened[i] : &walked[want.files[i].path];
+        if (footers[i]->info.known) return;
+        opened[i].info = parquet_open_footer(files[i].path, opened[i].places);
+        footers[i] = &opened[i];
+    });
+    const FooterInfo& first = footers[0]->info;
     for (size_t i = 0; i < n_files; ++i) {
-        if (!info[i].known || info[i].nrow != double(want.files[i].rows) || info[i].names != info[0].names || info[i].types != info[0].types) throw NotHere{};
+        const FooterInfo& in = footers[i]->info;
+        if (!in.known || in.nrow != double(want.files[i].rows)) throw NotHere{};
+        if (i > 0 && (in.names != first.names || in.types != first.types)) throw NotHere{};
     }
 
     // the wanted rows of each row group
@@ -442,10 +474,11 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     size_t at = 0, done = 0;
     for (size_t i = 0; i < n_files; ++i) {
         int64_t row = want.files[i].start;
-        for (size_t g = 0; g < places[i].rows.size(); ++g) {
-            const int64_t from = row, to = row + places[i].rows[g];
+        const std::vector<int64_t>& rows = footers[i]->places.rows;
+        for (size_t g = 0; g < rows.size(); ++g) {
+            const int64_t from = row, to = row + rows[g];
             row = to;
-            Group group{i, g * info[i].names.size(), to - from, {}, done, 0};
+            Group group{i, g * first.names.size(), to - from, {}, done, 0};
             for (; at < want.ranges.size() && want.ranges[at].from < to; ++at) {
                 const Range r{std::max(want.ranges[at].from, from) - from, std::min(want.ranges[at].to, to) - from};
                 if (r.from < r.to) group.ranges.push_back(r), group.count += size_t(r.to - r.from);
@@ -458,23 +491,29 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     if (done != n) throw NotHere{};
 
     // their column chunks
-    std::unordered_map<std::string_view, size_t> place;
-    for (size_t j = 0; j < info[0].names.size(); ++j) place.emplace(info[0].names[j], j);
+    const std::vector<std::string>& there = first.names;
+    std::unordered_map<std::string_view, size_t> place;  // (made for the first column that doesn't follow the one before)
+    const auto find = [&](std::string_view name, size_t next) {
+        if (next < there.size() && there[next] == name) return next;
+        if (place.empty()) for (size_t j = 0; j < there.size(); ++j) place.emplace(there[j], j);
+        const auto hit = place.find(name);
+        if (hit == place.end()) throw NotHere{};
+        return hit->second;
+    };
     std::vector<Column> cols(n_cols);
     std::vector<Task> tasks;
     tasks.reserve(n_cols * groups.size());
     for (size_t j = 0; j < n_cols; ++j) {
-        const auto hit = place.find(req.names[j]);
-        if (hit == place.end() || info[0].types[hit->second] != req.types[j]) throw NotHere{};
-        cols[j].at = hit->second;
+        cols[j].at = find(req.names[j], j > 0 ? cols[j - 1].at + 1 : 0);
+        if (first.types[cols[j].at] != req.types[j]) throw NotHere{};
+        int64_t physical = std::numeric_limits<int64_t>::min();  // the type `kind` is for
         for (const Group& g : groups) {
-            const FooterChunk& c = places[g.file].chunks[g.chunks + cols[j].at];
+            const FooterChunk& c = footers[g.file]->places.chunks[g.chunks + cols[j].at];
             const auto codec = Compression(c.codec);
             if (!c.here || c.values != g.rows || size_t(c.at) + size_t(c.len) > files[g.file].size ||
                 !(can_decode(codec) || codec == Compression::UNCOMPRESSED)) throw NotHere{};
-            rows::Kind k;
-            if (!rows::kind_of(req.types[j], int(c.type), req.targets[j], k)) throw NotHere{};
-            cols[j].kind = k;
+            if (c.type != physical && !rows::kind_of(req.types[j], int(c.type), req.targets[j], cols[j].kind)) throw NotHere{};
+            physical = c.type;
             tasks.push_back({&c, &g, &cols[j], double(c.pages), 0, false, {}});
         }
     }
@@ -482,11 +521,11 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
     // is it worth it?
     Reader reader;
     bool cold = false;
-    double levels = 0, out_mb = 0;
+    double out_mb = 0;
     size_t footer_chunks = 0;
-    for (const auto& p : places) footer_chunks += p.chunks.size();
+    for (const auto* f : footers) footer_chunks += f->places.chunks.size();
     for (size_t j = 0; j < n_cols; ++j) {
-        if (req.levels[j]) levels += cols[j].n_levels = double(Rf_xlength(req.levels[j]));
+        if (req.levels[j]) cols[j].n_levels = double(Rf_xlength(req.levels[j]));
         out_mb += double(n * cols[j].kind.width) / 1e6;
     }
     for (const Task& t : tasks) {
@@ -504,13 +543,12 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
         // (a long chunk that comes last keeps the others waiting)
         return std::max(longest, all / speed() + 0.5 * longest * (1 - 1 / workers()));
     };
-    // What the disk is asked for ahead: the chunks that are read in one go, or all of them. In the files' order, those
-    // that touch as one.
+    // What the disk is asked for ahead: the chunks that are read in one go. In the files' order, those that touch as one.
     struct Span { const File* file; size_t at, end; };
-    const auto spans_of = [&](bool everything) {
+    const auto spans_ahead = [&] {
         std::vector<Span> spans;
         for (const Task& t : tasks) {
-            if (everything || t.whole) spans.push_back({&files[t.group->file], size_t(t.chunk->at), size_t(t.chunk->at + t.chunk->len)});
+            if (t.whole) spans.push_back({&files[t.group->file], size_t(t.chunk->at), size_t(t.chunk->at + t.chunk->len)});
         }
         std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return std::tie(a.file, a.at) < std::tie(b.file, b.at); });
         size_t n = 0;
@@ -529,15 +567,28 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
         ~Ahead() { if (thread.joinable()) thread.join(); }
     } ahead;
     const auto spare = [&] {  // what the row groups would leave for the work
-        return groups_ms(tasks, n_cols, n_files, footer_chunks, levels, cold) - kPagesMs - kSendMB * out_mb - kLevelMs * levels;
+        return groups_ms(tasks, n_cols, n_files, footer_chunks, threads, cold) - kPagesMs - kPagesColumnMs * double(n_cols) -
+               kSendMB * out_mb - levels_ms(cols);
     };
     double work = pages_ms(), room = spare();
+    // Where a footer doesn't say how many data pages a chunk has, that was for one. The first page of a chunk of each column
+    // says how large they are.
+    std::vector<Task*> unsaid;
     if (!req.always && work > room && room > 0) {
-        // Where a footer doesn't say how many data pages a chunk has, that was for one. The first page of a chunk of each column
-        // says how large they are.
         for (size_t j = 0; j < n_cols; ++j) {
             Task* const of = &tasks[j * groups.size()];
-            if (of->pages > 0 || of->chunk->unc <= 64 << 10) continue;
+            if (of->pages == 0 && of->chunk->unc > 64 << 10) unsaid.push_back(of);
+        }
+    }
+    if (!req.always && work > room && unsaid.empty()) throw NotHere{};
+    // From here on the files are read by these footers, so they must be the ones that are there now.
+    std::atomic<bool> still{true};
+    each_index(n_files < 4 ? 1 : threads, n_files, [&](size_t i) {
+        if (footers[i] != &opened[i] && !parquet_footer_still(files[i].path, *footers[i])) still = false;
+    });
+    if (!still) throw NotHere{};
+    if (!unsaid.empty()) {
+        for (Task* const of : unsaid) {
             const FooterChunk& c = *of->chunk;
             Window w(reader, files[of->group->file], size_t(c.at + c.len));
             Page pg;
@@ -550,21 +601,19 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
         work = pages_ms(), room = spare();
     }
     if (!req.always && work > room) throw NotHere{};
-    // (Last, and only for pages: to ask makes the disk fetch a bit of each chunk, and the read of the row groups, which asks
-    // too, would take them for being there.)
+    // (Last, and only for pages: cold() makes the disk fetch a bit of the chunk, and the read of the row groups, which asks
+    // too, would take it for being there. absent() doesn't, and mostly the first chunk says it all.)
     for (size_t i = 0; i < tasks.size() && !cold; i += 1 + tasks.size() / 8) {
         const FooterChunk& c = *tasks[i].chunk;
-        cold = reader.cold(files[tasks[i].group->file], size_t(c.at), size_t(c.len));
+        const File& f = files[tasks[i].group->file];
+        cold = (i == 0 && reader.absent(f, size_t(c.at + c.len / 2))) || reader.cold(f, size_t(c.at), size_t(c.len));
     }
     if (cold) {
         work = pages_ms(), room = spare();
-        if (!req.always && work > room) {
-            ask(reader, spans_of(true));
-            throw NotHere{};
-        }
+        if (!req.always && work > room) throw NotHere{};
         // Asking takes 0.2 ms per MB, so a thread of its own does it while the others decode, as HostPages::read_ahead() has it
         // (also where only one may decode).
-        auto spans = spans_of(false);
+        auto spans = spans_ahead();
         if (!spans.empty() && simulated != HostSimulate::Threads) {
             try {
                 ahead.thread = std::thread([ask, spans = std::move(spans)] {
@@ -579,16 +628,13 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
             }
         }
     }
-    const double most = req.always ? std::numeric_limits<double>::infinity() : room * speed();
+    // Past this the read stops, by the sizes that the page headers say. Not right at the estimate, for what is done by then is
+    // lost, and so is the table of the levels.
+    const double most = req.always ? std::numeric_limits<double>::infinity() : (1.25 * room + levels_ms(cols)) * speed();
 
     // decode
-    std::vector<std::vector<std::string>> names(n_cols);  // of the levels
     for (size_t j = 0; j < n_cols; ++j) {
-        if (!req.levels[j]) continue;
-        names[j] = utf8_vector(req.levels[j]);
-        cols[j].levels = std::make_unique<rows::Levels>();
-        cols[j].levels->reserve(names[j].size());
-        for (size_t i = 0; i < names[j].size(); ++i) cols[j].levels->emplace(names[j][i], int32_t(i) + 1);
+        if (req.levels[j]) cols[j].levels = std::make_unique<rows::Levels>(utf8_views(req.levels[j]));
     }
     for (Column& c : cols) c.values.reset(new uint8_t[n * c.kind.width]), c.valid.reset(new uint8_t[n]);
     for (Task& t : tasks) {
@@ -675,17 +721,20 @@ std::vector<SharedColumn> read_pages(const Request& req, const WantedRows& want)
 // The wanted rows of a scan (`rows`, see WantedRows) as the table gpu_parquet_read() would give for them, by reading
 // nothing but the pages that hold them; the CPU decodes those, on up to `host_threads` threads. The other arguments are
 // that function's. NULL: not this way, because of what the files are, or because reading the row groups is estimated to be
-// faster (not asked with `always`). An R error leaves nothing on the GPU, by the rules of gpu_parquet_read().
+// faster (not asked with `always`). `walked` (NULL: none) is what gpu_parquet_open() kept of the paths' footers; it is empty
+// afterwards. An R error leaves nothing on the GPU, by the rules of gpu_parquet_read().
 // [[Rcpp::export(rng = false)]]
 SEXP gpu_parquet_read_pages(SEXP paths, SEXP rows, SEXP targets, SEXP levels, SEXP expect, SEXP expect_types,
-                            SEXP host_threads, SEXP always) {
+                            SEXP host_threads, SEXP always, SEXP walked = R_NilValue) {
     using namespace cuplyr;
     UnwindToken token;  // first: before any C++ object exists
     Rcpp::Shield<SEXP> out(new_gpu_table_xptr());
 
     const WantedRows want(rows);
-    Request req{utf8_vector(paths), utf8_vector(targets), utf8_vector(expect), utf8_vector(expect_types), {},
-                Rf_asInteger(host_threads), Rf_asLogical(always) == TRUE};
+    Request req{utf8_vector(paths), utf8_views(targets), utf8_views(expect), utf8_views(expect_types), {},
+                Rf_asInteger(host_threads), Rf_asLogical(always) == TRUE, nullptr};
+    if (TYPEOF(walked) == EXTPTRSXP) req.walked = static_cast<std::vector<WalkedFooter>*>(R_ExternalPtrAddr(walked));
+    if (req.walked && req.walked->size() != req.paths.size()) req.walked = nullptr;
     const size_t n = req.names.size();
     if (n == 0 || req.targets.size() != n || req.types.size() != n || TYPEOF(levels) != VECSXP || size_t(Rf_xlength(levels)) != n) {
         Rcpp::stop("parquet pages: one entry per column expected");

@@ -1012,6 +1012,9 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *Pages* (`gpu_parquet_read_pages()`): goes by cuplyr's own footer walk (`FooterPlaces`; libcudf's parse alone takes
     longer than such a read when there are many row groups), then from page header to page header; the threads
     decode the pages that hold rows (`parquet_row_pages.hpp`) and columns share upload buffers of up to 1 MB.
+    The walk is the one of the check a moment before (`WalkedFooter`, for up to 64 files), so that a "no" costs next to nothing:
+    the estimate needs no file. Before anything is read by it, `parquet_footer_still()` reads the footer again and compares
+    every byte (past 1 MB of footer: another walk's result); a footer that changed is left to the row groups.
     `NULL`: not this way. It words no error; whatever it finds odd goes to the row groups and from there to the
     routes of `read_files()`, so errors are those of an ordinary read. Only a lack of memory passes through, for
     `wrap_gpu_call()`. A page that is read is checked to its end, and so is its dictionary. Not known to it: nested
@@ -1022,18 +1025,25 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   - *The choice* (`estimate()`, `groups_ms()`): estimated times, fitted on an RTX 5070 and a desktop CPU. Refit with
     `parquet_rows_route("pages")` against `("groups")`. Where a footer doesn't say how many pages a chunk has, that
     is taken for one, and only if that speaks against pages is a header read per column. Work is counted while
-    pages are read, by the sizes their headers say: past what the row groups would take, the read stops and goes there.
+    pages are read, by the sizes their headers say: past 1.25 times what the row groups would take, and the time the levels'
+    table took, the read stops and goes there (what was done is lost then, so not for a little).
     Snappy has no fixed cost per MB: it takes time by the pairs of copies a page is made of, and
     `snappy_pairs()` says how many that can be, from how small the page got. None where nothing got smaller (integers over
     a wide range), one per value for numbers of 8 bytes, fewer for long text. To refit it, time `snappy_decode()` alone
     on the pages of a few files and count the pairs. A factor also takes time by the strings that are looked up among its
-    levels: a chunk's dictionary, or every row of its pages where it has none.
+    levels: a chunk's dictionary, or every row of its pages where it has none. And the table they are looked up in has to be
+    made of *all* levels, for however few rows (`rows::Levels`, one flat table: 25 ms for a million, 1 ms for 75,000). The row
+    groups need the levels on the GPU too, so only extra time counts (`levels_ms()`, from 15,000 levels a column on, and more
+    than the table takes by now: pages would still pay a bit past 100,000 levels). On the other side a factor whose
+    dictionary is large costs the row groups a lookup per row. Together, `head()` leaves the pages at about 100,000 levels.
     A CPU slower than the desktop's makes pages look too cheap (nothing measures it while pages are read).
     The time of the row groups has a term for the longest page to decompress, one for a text page's dictionary (its size
     and its indices) and one for the strings of a text page without one, each of which one thread of the GPU goes through.
+    The first is no longer than the host's threads would take for all of the pages: a few small chunks go to them.
     They count where the number of pages is known, from the footer or from the header read above.
     Whether a file is cold is asked last (`cold()` makes the kernel fetch bytes, and the host plan would take the
-    chunks for being there); if it goes to the row groups after that, the disk is asked for all of them.
+    chunks for being there), of the first chunk by `mincore()` (`absent()`), which fetches nothing. If it goes to the row
+    groups after that, nothing has been asked of the disk: the host plan does that itself, on a thread of its own.
     If it stays with the pages, one more thread, which decodes nothing, asks for the chunks that are read in one go while
     the others decode (also with `cuplyr.parquet_host_threads` at 1, as in the host plan; only 0 rules it out), and
     these go by the file's order, not the longest chunk first. A warm file has neither. Asking takes 0.2 ms per MB:
@@ -1088,7 +1098,7 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
   trusts the same statistics.
 - `parquet_footer_counts()` counts walks (open and check; not the walk that finds a page index),
   libcudf footer parses, 0-row reads, INT_MIN reductions
-  and page-index-only handovers (for tests).
+  and page-index-only handovers, and the pages at which a read by position gave up (for tests).
 - The schema holds mapped types only (`parquet_type_map()`), so no verb sees a type the file
   introduced. An INT_MIN or INT64_MIN in a file is nulled at read: it is R's `NA`.
 - libcudf compares the schemas of several files element by element, annotations included, so files

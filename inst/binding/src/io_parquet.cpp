@@ -646,6 +646,8 @@ struct SameAnswer {
     }
 };
 
+constexpr size_t kMostWalked = 64;  // files whose walks are kept
+
 }  // namespace
 
 // The facts of gpu_parquet_probe() for all files of a scan, without a libcudf call for the
@@ -653,13 +655,17 @@ struct SameAnswer {
 // distinct answer (names, types, kv, stats_bad), in the order they first appear, `which`
 // the entry of each file, `nrow` and `row_groups` each file's own. `fail` is the first file
 // that can't be opened this way (0: none); nothing is said of it or the files after it:
-// R/io.R raises its error through gpu_parquet_probe().
+// R/io.R raises its error through gpu_parquet_probe(). With `keep` there is `walked` too, a pointer with the walks for
+// gpu_parquet_read_pages() (WalkedFooter), which takes them.
 // [[Rcpp::export]]
-List gpu_parquet_open(CharacterVector paths_) {
+List gpu_parquet_open(CharacterVector paths_, bool keep = false) {
     const std::vector<std::string> paths = utf8_vector(paths_);
     const size_t n = paths.size();
     std::vector<cuplyr::FooterInfo> got(n);
-    in_threads(n, [&](size_t i) { got[i] = cuplyr::parquet_open_footer(paths[i]); });
+    auto walked = std::make_unique<std::vector<cuplyr::WalkedFooter>>(keep && n <= kMostWalked ? n : 0);
+    in_threads(n, [&](size_t i) {
+        got[i] = walked->empty() ? cuplyr::parquet_open_footer(paths[i]) : cuplyr::parquet_open_footer(paths[i], (*walked)[i]);
+    });
 
     IntegerVector which(n), row_groups(n);
     NumericVector nrow(n);
@@ -705,8 +711,17 @@ List gpu_parquet_open(CharacterVector paths_) {
         nrow[i] = in.nrow;
         row_groups[i] = in.row_groups;
     }
-    return List::create(_["infos"] = List(out.begin(), out.end()), _["which"] = which, _["nrow"] = nrow,
-                        _["row_groups"] = row_groups, _["fail"] = fail);
+    List all = List::create(_["infos"] = List(out.begin(), out.end()), _["which"] = which, _["nrow"] = nrow,
+                            _["row_groups"] = row_groups, _["fail"] = fail);
+    if (!walked->empty()) {
+        for (size_t i = 0; i < n; ++i) {
+            if (!(*walked)[i].info.known) continue;
+            got[i].kv.clear();
+            (*walked)[i].info = std::move(got[i]);
+        }
+        all["walked"] = XPtr<std::vector<cuplyr::WalkedFooter>>(walked.release());
+    }
+    return all;
 }
 
 // What the reader has done since the last reset (the hooks of the footer tests):
@@ -721,9 +736,9 @@ NumericVector gpu_parquet_counts(bool reset) {
     };
     NumericVector out = NumericVector::create(take(c.walk), take(c.libcudf_footer), take(c.probe_read),
                                               take(c.int_min_reduce), take(c.page_index_only),
-                                              take(c.rule_header), take(c.read_ahead));
+                                              take(c.rule_header), take(c.read_ahead), take(c.pages_stopped));
     out.names() = CharacterVector::create("walk", "libcudf_footer", "probe_read", "int_min_reduce",
-                                          "page_index_only", "rule_header", "read_ahead");
+                                          "page_index_only", "rule_header", "read_ahead", "pages_stopped");
     return out;
 }
 

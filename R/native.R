@@ -86,8 +86,8 @@ gpu_parquet_probe <- function(paths) {
     .Call(.cuplyr_native$`_cuplyr_gpu_parquet_probe`, paths)
 }
 
-gpu_parquet_open <- function(paths_) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_open`, paths_)
+gpu_parquet_open <- function(paths_, keep = FALSE) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_open`, paths_, keep)
 }
 
 gpu_parquet_counts <- function(reset) {
@@ -354,8 +354,8 @@ file_cached_share <- function(path) {
     .Call(.cuplyr_native$`_cuplyr_file_cached_share`, path)
 }
 
-gpu_parquet_read_pages <- function(paths, rows, targets, levels, expect, expect_types, host_threads, always) {
-    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read_pages`, paths, rows, targets, levels, expect, expect_types, host_threads, always)
+gpu_parquet_read_pages <- function(paths, rows, targets, levels, expect, expect_types, host_threads, always, walked = NULL) {
+    .Call(.cuplyr_native$`_cuplyr_gpu_parquet_read_pages`, paths, rows, targets, levels, expect, expect_types, host_threads, always, walked)
 }
 
 parquet_position_ranges <- function(positions, most_apart, most_unsorted) {

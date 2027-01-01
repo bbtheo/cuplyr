@@ -1073,39 +1073,76 @@ ParquetCounts& parquet_counts() {
 }
 
 namespace {
-FooterInfo open_footer(const std::string& path, FooterPlaces* places) {
-    FooterInfo out;
+// Of a longer footer the bytes aren't kept (WalkedFooter), so that a check of many files doesn't hold much memory.
+constexpr size_t kMostKept = size_t(1) << 20;
+
+// Reads the footer of `path` into `buf` and calls `use(buf, len, size)`. False: `path` is no regular file. Nothing thrown.
+template <typename F>
+bool with_footer(const std::string& path, F&& use) {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return out;
+    if (fd < 0) return false;
+    bool regular = false;
     try {
         struct stat st;
         if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-            out.regular = true;
+            regular = true;
             std::string buf;
             size_t len = 0;
-            if (st.st_size >= 12 && read_footer_at(fd, static_cast<uint64_t>(st.st_size), buf, len)) {
-                FooterInfo in = footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len,
-                                            static_cast<uint64_t>(st.st_size), places);
-                if (!places) parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
-                in.regular = true;
-                out = std::move(in);
-            }
+            const auto size = static_cast<uint64_t>(st.st_size);
+            if (size >= 12 && read_footer_at(fd, size, buf, len)) use(buf, len, size);
         }
     } catch (...) {  // (std::bad_alloc: the walk doesn't know this file)
-        out.known = false;
     }
     ::close(fd);
+    return regular;
+}
+
+FooterInfo open_footer(const std::string& path, FooterPlaces* places, WalkedFooter* keep) {
+    FooterInfo out;
+    const bool regular = with_footer(path, [&](std::string& buf, size_t len, uint64_t size) {
+        FooterInfo in = footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len, size, places);
+        if (!places || keep) parquet_counts().walk.fetch_add(1, std::memory_order_relaxed);
+        if (keep) keep->file_size = size;
+        if (keep && len <= kMostKept) keep->bytes = std::move(buf);
+        out = std::move(in);
+    });
+    out.regular = regular;
     return out;
+}
+
+bool complete(const FooterInfo& in, const FooterPlaces& places) {
+    return in.known && places.rows.size() == size_t(in.row_groups) && places.chunks.size() == places.rows.size() * in.names.size();
 }
 }  // namespace
 
-FooterInfo parquet_open_footer(const std::string& path) { return open_footer(path, nullptr); }
+FooterInfo parquet_open_footer(const std::string& path) { return open_footer(path, nullptr, nullptr); }
 
 FooterInfo parquet_open_footer(const std::string& path, FooterPlaces& places) {
-    FooterInfo out = open_footer(path, &places);
-    const size_t cols = out.names.size();
-    if (out.known && (places.rows.size() != size_t(out.row_groups) || places.chunks.size() != places.rows.size() * cols)) out.known = false;
+    FooterInfo out = open_footer(path, &places, nullptr);
+    out.known = complete(out, places);
     return out;
+}
+
+FooterInfo parquet_open_footer(const std::string& path, WalkedFooter& keep) {
+    FooterInfo out = open_footer(path, &keep.places, &keep);
+    keep.info.known = complete(out, keep.places);
+    return out;
+}
+
+bool parquet_footer_still(const std::string& path, const WalkedFooter& walked) {
+    bool same = false;
+    with_footer(path, [&](std::string& buf, size_t len, uint64_t size) {
+        if (size != walked.file_size) return;
+        if (!walked.bytes.empty()) {
+            same = walked.bytes == buf;
+            return;
+        }
+        FooterPlaces places;
+        const FooterInfo in = footer_info(reinterpret_cast<const uint8_t*>(buf.data()), len, size, &places);
+        same = complete(in, places) && in.nrow == walked.info.nrow && in.names == walked.info.names && in.types == walked.info.types &&
+               places == walked.places;
+    });
+    return same;
 }
 
 }  // namespace cuplyr

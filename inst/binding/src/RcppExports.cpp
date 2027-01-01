@@ -262,13 +262,14 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_parquet_open
-List gpu_parquet_open(CharacterVector paths_);
-RcppExport SEXP _cuplyr_gpu_parquet_open(SEXP paths_SEXP) {
+List gpu_parquet_open(CharacterVector paths_, bool keep);
+RcppExport SEXP _cuplyr_gpu_parquet_open(SEXP paths_SEXP, SEXP keepSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< CharacterVector >::type paths_(paths_SEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_parquet_open(paths_));
+    Rcpp::traits::input_parameter< bool >::type keep(keepSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_open(paths_, keep));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1132,8 +1133,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // gpu_parquet_read_pages
-SEXP gpu_parquet_read_pages(SEXP paths, SEXP rows, SEXP targets, SEXP levels, SEXP expect, SEXP expect_types, SEXP host_threads, SEXP always);
-RcppExport SEXP _cuplyr_gpu_parquet_read_pages(SEXP pathsSEXP, SEXP rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP host_threadsSEXP, SEXP alwaysSEXP) {
+SEXP gpu_parquet_read_pages(SEXP paths, SEXP rows, SEXP targets, SEXP levels, SEXP expect, SEXP expect_types, SEXP host_threads, SEXP always, SEXP walked);
+RcppExport SEXP _cuplyr_gpu_parquet_read_pages(SEXP pathsSEXP, SEXP rowsSEXP, SEXP targetsSEXP, SEXP levelsSEXP, SEXP expectSEXP, SEXP expect_typesSEXP, SEXP host_threadsSEXP, SEXP alwaysSEXP, SEXP walkedSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::traits::input_parameter< SEXP >::type paths(pathsSEXP);
@@ -1144,7 +1145,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< SEXP >::type expect_types(expect_typesSEXP);
     Rcpp::traits::input_parameter< SEXP >::type host_threads(host_threadsSEXP);
     Rcpp::traits::input_parameter< SEXP >::type always(alwaysSEXP);
-    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read_pages(paths, rows, targets, levels, expect, expect_types, host_threads, always));
+    Rcpp::traits::input_parameter< SEXP >::type walked(walkedSEXP);
+    rcpp_result_gen = Rcpp::wrap(gpu_parquet_read_pages(paths, rows, targets, levels, expect, expect_types, host_threads, always, walked));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1505,7 +1507,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_gpu_csv_sample", (DL_FUNC) &_cuplyr_gpu_csv_sample, 14},
     {"_cuplyr_gpu_csv_convert", (DL_FUNC) &_cuplyr_gpu_csv_convert, 6},
     {"_cuplyr_gpu_parquet_probe", (DL_FUNC) &_cuplyr_gpu_parquet_probe, 1},
-    {"_cuplyr_gpu_parquet_open", (DL_FUNC) &_cuplyr_gpu_parquet_open, 1},
+    {"_cuplyr_gpu_parquet_open", (DL_FUNC) &_cuplyr_gpu_parquet_open, 2},
     {"_cuplyr_gpu_parquet_counts", (DL_FUNC) &_cuplyr_gpu_parquet_counts, 1},
     {"_cuplyr_gpu_parquet_host_pinned", (DL_FUNC) &_cuplyr_gpu_parquet_host_pinned, 1},
     {"_cuplyr_gpu_parquet_host_simulate", (DL_FUNC) &_cuplyr_gpu_parquet_host_simulate, 1},
@@ -1572,7 +1574,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_cuplyr_parquet_stats_untrusted", (DL_FUNC) &_cuplyr_parquet_stats_untrusted, 1},
     {"_cuplyr_parquet_footer_layout_cpp", (DL_FUNC) &_cuplyr_parquet_footer_layout_cpp, 1},
     {"_cuplyr_file_cached_share", (DL_FUNC) &_cuplyr_file_cached_share, 1},
-    {"_cuplyr_gpu_parquet_read_pages", (DL_FUNC) &_cuplyr_gpu_parquet_read_pages, 8},
+    {"_cuplyr_gpu_parquet_read_pages", (DL_FUNC) &_cuplyr_gpu_parquet_read_pages, 9},
     {"_cuplyr_parquet_position_ranges", (DL_FUNC) &_cuplyr_parquet_position_ranges, 3},
     {"_cuplyr_gpu_slice_ranges", (DL_FUNC) &_cuplyr_gpu_slice_ranges, 4},
     {"_cuplyr_roll_median_cpp", (DL_FUNC) &_cuplyr_roll_median_cpp, 3},

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cuplyr {
@@ -34,6 +35,18 @@ inline std::vector<std::string> utf8_vector(SEXP x) {
     const R_xlen_t n = Rf_xlength(x);
     out.reserve(static_cast<size_t>(n));
     for (R_xlen_t i = 0; i < n; ++i) out.push_back(r_string_utf8(STRING_ELT(x, i)));
+    return out;
+}
+
+// The same without copies, for a `x` that stays protected: valid until the .Call returns.
+inline std::vector<std::string_view> utf8_views(SEXP x) {
+    if (TYPEOF(x) != STRSXP) Rcpp::stop("expected a character vector");
+    std::vector<std::string_view> out(static_cast<size_t>(Rf_xlength(x)));
+    for (size_t i = 0; i < out.size(); ++i) {
+        SEXP s = STRING_ELT(x, static_cast<R_xlen_t>(i));
+        r_refuse_bytes(s);
+        out[i] = Rf_translateCharUTF8(s);
+    }
     return out;
 }
 

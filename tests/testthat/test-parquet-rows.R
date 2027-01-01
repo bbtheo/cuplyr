@@ -54,21 +54,24 @@ pw_steps <- function(v) {
 pw_strings <- function(s) unlist(lapply(s, function(x) c(pw_le(nchar(x, "bytes")), charToRaw(x))))
 
 # A data page: `x` its rows, `values` the bytes of those that aren't NA. `stats`: bytes of a maximum in its header.
-pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL) {
+pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity) {
   levels <- pw_runs(!is.na(x))
   if (!v2) levels <- c(pw_le(length(levels)), levels)
   body <- c(levels, values)
   size <- pw_int(length(body))
+  unc <- length(body)
+  body <- pack(body)  # (not for v2, which doesn't pack the levels)
+  packed <- pw_int(length(body))
   stats <- if (!is.null(stats)) pw_struct(`1` = pw_bytes(stats))
   head <- if (v2) {
     pw_struct(`1` = pw_int(3), `2` = size, `3` = size, `8` = pw_struct(
       `1` = pw_int(length(x)), `2` = pw_int(sum(is.na(x))), `3` = pw_int(length(x)), `4` = pw_int(enc),
       `5` = pw_int(length(levels)), `6` = pw_int(0), `7` = pw_flag(FALSE), `8` = stats))
   } else {
-    pw_struct(`1` = pw_int(0), `2` = size, `3` = size, `5` = pw_struct(
+    pw_struct(`1` = pw_int(0), `2` = size, `3` = packed, `5` = pw_struct(
       `1` = pw_int(length(x)), `2` = pw_int(enc), `3` = pw_int(3), `4` = pw_int(3), `5` = stats))
   }
-  list(bytes = c(head[[2L]], body), rows = length(x), enc = enc)
+  list(bytes = c(head[[2L]], body), rows = length(x), enc = enc, unc = length(head[[2L]]) + unc)
 }
 pw_dictionary <- function(values, n) {
   size <- pw_int(length(values))
@@ -76,8 +79,8 @@ pw_dictionary <- function(values, n) {
   list(bytes = c(head[[2L]], values), rows = 0, enc = 0)
 }
 
-# `columns`: a named list of list(type, converted, pages), one row group.
-pw_write <- function(columns, envir = parent.frame()) {
+# `columns`: a named list of list(type, converted, pages), one row group. `codec`: that of the pages.
+pw_write <- function(columns, codec = 0, envir = parent.frame()) {
   path <- withr::local_tempfile(fileext = ".parquet", .local_envir = envir)
   out <- charToRaw("PAR1")
   chunks <- list()
@@ -88,9 +91,10 @@ pw_write <- function(columns, envir = parent.frame()) {
     rows <- sum(vapply(col$pages, `[[`, 1, "rows"))
     dictionary <- col$pages[[1L]]$rows == 0
     size <- pw_int(length(bytes), 6)
+    unc <- pw_int(sum(vapply(col$pages, function(p) as.double(p$unc %||% length(p$bytes)), 1)), 6)
     chunks[[name]] <- pw_struct(`2` = pw_int(at, 6), `3` = pw_struct(
       `1` = pw_int(col$type), `2` = pw_list(lapply(unique(c(3, vapply(col$pages, `[[`, 1, "enc"))), pw_int)),
-      `3` = pw_list(list(pw_bytes(charToRaw(name)))), `4` = pw_int(0), `5` = pw_int(rows, 6), `6` = size, `7` = size,
+      `3` = pw_list(list(pw_bytes(charToRaw(name)))), `4` = pw_int(codec), `5` = pw_int(rows, 6), `6` = unc, `7` = size,
       `9` = pw_int(at + if (dictionary) length(col$pages[[1L]]$bytes) else 0, 6),
       `11` = if (dictionary) pw_int(at, 6)))
     out <- c(out, bytes)
@@ -539,6 +543,108 @@ test_that("a file replaced between the check and the read gives its new rows, or
         expect_true(swapped)
         if (kind %in% c("types", "gone")) expect_identical(got, "cuplyr_error_parquet_invalid", info = paste(kind, route))
         else expect_identical(got, as.data.frame(query(others[[kind]])), info = paste(kind, route))
+      }
+    }
+  }
+})
+
+test_that("the first rows of a factor of very many levels don't come from pages", {
+  skip_if_no_gpu()
+  n <- 300000L
+  levels <- sprintf("level %d", seq_len(n))
+  d <- data.frame(f = factor(rev(levels), levels = levels))
+  f <- withr::local_tempfile(fileext = ".parquet")
+  write_parquet_gpu(tbl_gpu(d), f)
+  got <- pw_run(f, function(x) head(x, 10), "rule")
+  expect_false(got$route == "pages")
+  expect_identical(got$data, d[1:10, , drop = FALSE])
+  # one of few levels does
+  d <- data.frame(f = factor(levels[seq_len(n) %% 100L + 1L]))
+  write_parquet_gpu(tbl_gpu(d), f)
+  got <- pw_run(f, function(x) head(x, 10), "rule")
+  expect_identical(got$route, "pages")
+  expect_identical(got$data, d[1:10, , drop = FALSE])
+})
+
+test_that("pages that turn out larger than the footer suggests are left for the row groups", {
+  skip_if_no_gpu()
+  gz <- function(b) {
+    to <- withr::local_tempfile()
+    con <- gzfile(to, "wb")
+    writeBin(b, con)
+    close(con)
+    readBin(to, raw(), file.size(to))
+  }
+  set.seed(412)
+  x <- round(rnorm(500000), 2)
+  # 25 pages, or the first of them and one with all the others' rows: the first page is all that is known of their sizes
+  file <- function(ends) {
+    pages <- Map(function(from, to) {
+      v <- x[from:to]
+      pw_page(v, 0, writeBin(v, raw(), endian = "little"), pack = gz)
+    }, c(1, head(ends, -1) + 1), ends)
+    pw_write(list(x = list(type = 5, pages = pages)), codec = 2, envir = parent.frame())
+  }
+  even <- file(seq(20000, 500000, 20000))
+  uneven <- file(c(20000, 500000))
+  dir <- ph_disk_dir()
+  file.copy(c(even, uneven), file.path(dir, c("even", "uneven")))
+  query <- function(x) tail(x, 3)
+  want <- data.frame(x = tail(x, 3))
+  # (with more threads it is the work of all of them that may be done first)
+  withr::local_options(cuplyr.parquet_host_threads = 1)
+  for (cold in c(FALSE, TRUE)) {
+    for (what in c("even", "uneven")) {
+      info <- paste(what, cold)
+      f <- file.path(dir, what)
+      if (cold && !ph_evict(f)) skip("the file couldn't be dropped from the page cache")
+      parquet_footer_counts(reset = TRUE)
+      got <- pw_run(f, query, "rule")
+      expect_identical(got$data, want, info = info)
+      expect_identical(got$route == "pages", what == "even", info = info)
+      expect_identical(parquet_footer_counts()[["pages_stopped"]] > 0, what == "uneven", info = info)
+    }
+  }
+  # (who asks for pages gets them)
+  parquet_footer_counts(reset = TRUE)
+  expect_identical(pw_run(uneven, query, "pages"), list(data = want, route = "pages", rows_read = 3))
+  expect_identical(parquet_footer_counts()[["pages_stopped"]], 0)
+})
+
+test_that("a footer that only differs in what it says isn't taken for the one that was checked", {
+  skip_if_no_gpu()
+  # the same size, the same time and the same places, but the columns have changed theirs
+  dir <- withr::local_tempdir()
+  f <- file.path(dir, "f.parquet")
+  new <- file.path(dir, "new.parquet")
+  long <- factor(sprintf("a level with a long name, so that the footer gets long: %d", 1:20000))
+  asked <- scan_rows_request
+  for (extra in list(NULL, long)) {  # (of a footer past 1 MB only the walk is kept)
+    n <- 20000L
+    d <- tibble::tibble(a = seq_len(n), b = n + seq_len(n), f = extra)
+    other <- d[c("b", "a", names(d)[-(1:2)])]
+    names(other)[1:2] <- c("b", "a")
+    write_parquet_gpu(tbl_gpu(other), new, compression = "none", row_group_size = 7000)
+    for (query in list(function(x) head(x, 2), function(x) slice(x, c(2, 15000)))) {
+      for (route in c("rule", "pages")) {
+        write_parquet_gpu(tbl_gpu(d), f, compression = "none", row_group_size = 7000)
+        expect_identical(file.size(f), file.size(new))
+        footer <- readBin(tail(readBin(f, raw(), file.size(f)), 8), integer(), endian = "little")
+        expect_identical(footer > 2^20, !is.null(extra))
+        time <- file.mtime(f)
+        g <- read_parquet_gpu(f, lazy = TRUE)
+        expect_identical(pw_try(function() query(g), route), as.data.frame(query(d)))
+        got <- with_mocked_bindings(
+          pw_try(function() query(g), route),
+          scan_rows_request = function(read, nrow) {
+            out <- asked(read, nrow)
+            file.copy(new, f, overwrite = TRUE)
+            Sys.setFileTime(f, time)
+            out
+          }
+        )
+        # (by the old footer it would be the values of the other column)
+        expect_identical(got, "cuplyr_error_parquet_invalid")
       }
     }
   }

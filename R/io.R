@@ -139,12 +139,12 @@ scan_read_may_signal <- function(scan) {
 # `infos` has one entry per distinct answer, in the order of the files that first
 # gave it, so files that agree are looked at once; `which` is each file's entry. A
 # missing file, a directory and anything libcudf cannot open are classed errors
-# naming the first such file.
-parquet_probe <- function(paths) {
+# naming the first such file. With `keep` there may be `walked` too, for gpu_parquet_read_pages().
+parquet_probe <- function(paths, keep = FALSE) {
   if (!parquet_state$walk) {
     return(parquet_probe_all_slow(paths))
   }
-  out <- gpu_parquet_open(paths)
+  out <- gpu_parquet_open(paths, keep)
   # (looked up at once: with files that all differ, a search per entry is quadratic)
   first <- paths[match(seq_along(out$infos), out$which)]
   for (u in seq_along(out$infos)) {
@@ -176,7 +176,7 @@ parquet_footer_walk <- function(on) {
 
 # Test hook: what the reader has done since the last reset, a named numeric vector
 # (walk, libcudf_footer, probe_read, int_min_reduce, page_index_only, rule_header,
-# read_ahead: see ParquetCounts in parquet_footer.hpp). `reset = TRUE`
+# read_ahead, pages_stopped: see ParquetCounts in parquet_footer.hpp). `reset = TRUE`
 # returns the counts so far and sets them to 0.
 parquet_footer_counts <- function(reset = FALSE) {
   gpu_parquet_counts(isTRUE(reset))
@@ -706,10 +706,10 @@ parquet_make_scan <- function(paths, columns) {
 # Hold the files of a scan to what they were when it was opened: an error when one changed.
 # Returns list(nrow, row_groups, stats_bad): the rows of each file, the row groups of all, and
 # the columns whose statistics are untrusted in the footers as they are now (the INT_MIN check
-# of the read goes by these, not by the open's).
+# of the read goes by these, not by the open's); and `walked`, when rows are asked for by position.
 scan_check_files <- function(scan) {
   paths <- scan$paths
-  probe <- parquet_probe(paths)
+  probe <- parquet_probe(paths, keep = !is.null(scan$rows))
   infos <- probe$infos
   want <- list(names = scan$file_names, types = scan$file_types, meta = scan$meta)
   pushed_cols <- unique(vapply(unlist(lapply(scan$predicates, `[[`, "atoms"), recursive = FALSE, use.names = FALSE),
@@ -744,7 +744,7 @@ scan_check_files <- function(scan) {
                   bullets = c(x = "A min() or max() in this plan was typed from the rows the file had; dplyr types it differently for none.",
                               i = "Call `read_parquet_gpu()` again."))
   }
-  list(nrow = probe$nrow, row_groups = sum(probe$row_groups),
+  list(nrow = probe$nrow, row_groups = sum(probe$row_groups), walked = probe$walked,
        stats_bad = unique(unlist(lapply(infos, function(i) i$stats_bad), use.names = FALSE)) %||% character())
 }
 
@@ -793,7 +793,8 @@ lower_scan <- function(scan, schema, probe = TRUE) {
   ptr <- tryCatch({
     mode <- parquet_state$rows_route
     ptr <- if (!is.null(rows_wanted) && threads > 0 && !identical(mode, "groups")) {
-      gpu_parquet_read_pages(paths, rows_wanted, types, lvls, cols, ftypes, threads, identical(mode, "pages"))
+      gpu_parquet_read_pages(paths, rows_wanted, types, lvls, cols, ftypes, threads, identical(mode, "pages"),
+                             check$walked)
     }
     if (is.null(ptr)) {
       gpu_parquet_read(paths, scan$columns, limit, types, lvls, atoms %||% list(), cols, ftypes, stats_bad, threads,
