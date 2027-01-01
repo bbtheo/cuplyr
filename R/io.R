@@ -467,7 +467,7 @@ parquet_diff <- function(want, got) {
 #' position) may not look at the index at all: then it gives the rows, which are
 #' the right ones. With libcudf 26.02, sizes of text in a page index that are
 #' wrong but add up to the total in the footer aren't noticed, and can give wrong
-#' strings.
+#' strings or make the GPU unusable until you restart R.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
 #' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky

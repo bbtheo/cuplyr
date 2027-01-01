@@ -1208,7 +1208,9 @@ filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
 #'
 #'   On a lazy table this error, and that of `unmatched = "error"`, comes when
 #'   the plan runs, at `collect()` or `compute()` for example, and not when you
-#'   call the join. With `by = character()` it still comes when you call the join.
+#'   call the join. Some joins still run, and raise it, when you call them, such
+#'   as those that run in dplyr on the CPU (see Details) and those with
+#'   `by = character()`.
 #' @return A `tbl_gpu` with dplyr's own row/column contract for the given
 #'   join type. `right_join()`'s row order is x-matched rows (in `x`'s own
 #'   order) followed by any unmatched `y` rows appended last.

@@ -139,7 +139,9 @@ the key columns of both inputs.
 
 On a lazy table this error, and that of \code{unmatched = "error"}, comes when
 the plan runs, at \code{collect()} or \code{compute()} for example, and not when you
-call the join. With \code{by = character()} it still comes when you call the join.}
+call the join. Some joins still run, and raise it, when you call them, such
+as those that run in dplyr on the CPU (see Details) and those with
+\code{by = character()}.}
 }
 \value{
 A \code{tbl_gpu} with dplyr's own row/column contract for the given

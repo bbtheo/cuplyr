@@ -11,10 +11,10 @@ upgrade can break a script that calls `cuplyr::bind_rows()` or
 ## Breaking changes
 
 * `bind_rows()` and `bind_cols()` are no longer exported, so loading cuplyr
-  after dplyr no longer masks dplyr's functions. Replace `cuplyr::bind_rows()`
-  and `cuplyr::bind_cols()` with `dplyr::bind_rows()` and `dplyr::bind_cols()`,
-  or attach dplyr. These, `rbind()` and `cbind()` still bind GPU tables on the
-  GPU (#304).
+  after dplyr no longer masks dplyr's functions. Write `dplyr::bind_rows()` and
+  `dplyr::bind_cols()` in place of `cuplyr::bind_rows()` and
+  `cuplyr::bind_cols()`, or attach dplyr and write `bind_rows()`. dplyr's
+  functions, `rbind()` and `cbind()` still bind GPU tables on the GPU (#304).
 
 * Installing cuplyr no longer compiles its GPU code. That code is now a separate
   library, the GPU binding, which you get with `cuplyr_install()` or as part of
@@ -38,8 +38,9 @@ upgrade can break a script that calls `cuplyr::bind_rows()` or
 * `inner_join()` and the other joins of lazy tables, which are the default,
   raise the error of `unmatched = "error"`, or of a `relationship` such as
   `"one-to-one"`, when the plan runs, for example at `collect()`, and no longer
-  when you call the join. To check at once, pipe the join into `compute()`
-  (#112).
+  when you call the join. A join that runs on the CPU, such as one on factors
+  with different levels, still raises it when you call it. To check at once,
+  pipe the join into `compute()` (#112).
 
 * `year()`, `month()`, `yday()` and `wday()` from lubridate return doubles on a
   GPU table, as in lubridate, instead of integers. `second()` returns a double
