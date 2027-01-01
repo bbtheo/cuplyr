@@ -465,7 +465,9 @@ parquet_diff <- function(want, got) {
 #' `cuplyr_error_parquet_invalid`, not when a lazy table is made. Only the
 #' columns that are read are held to this, and a read of a few rows (see Rows by
 #' position) may not look at the index at all: then it gives the rows, which are
-#' the right ones.
+#' the right ones. With libcudf 26.02, sizes of text in a page index that are
+#' wrong but add up to the total in the footer aren't noticed, and can give wrong
+#' strings.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
 #' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky
@@ -549,7 +551,8 @@ parquet_diff <- function(want, got) {
 #' number instead of reading it as `NA`.
 #'
 #' ## Rows by position
-#' `head()`, `tail()`, `slice_head()`, `slice_tail()` and `slice()` read only the
+#' `head()`, `tail()`, `slice_head()`, `slice_tail()`, `slice()` and
+#' `collect(n = )` read only the
 #' part of the files that holds their rows: single pages, which the CPU threads
 #' decode (see Decompression), or whole row groups, whichever is estimated to be
 #' faster. That goes for a number of rows or positive positions, on a scan or on

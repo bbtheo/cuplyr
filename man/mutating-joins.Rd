@@ -135,7 +135,11 @@ condition, with its class vector and first-offending-row bullet. For a
 \code{join_by()} with another condition after its first inequality or
 \code{closest()} (\code{between()}, \code{within()} and \code{overlaps()} are two inequalities
 each), the GPU finds the violation and dplyr names the row, on the CPU from
-the key columns of both inputs.}
+the key columns of both inputs.
+
+On a lazy table this error, and that of \code{unmatched = "error"}, comes when
+the plan runs, at \code{collect()} or \code{compute()} for example, and not when you
+call the join. With \code{by = character()} it still comes when you call the join.}
 }
 \value{
 A \code{tbl_gpu} with dplyr's own row/column contract for the given

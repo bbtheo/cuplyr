@@ -66,7 +66,9 @@ For very large tables, consider filtering to reduce size before sorting.
 \code{n_distinct()} in an ungrouped \code{summarise()} skip work in the same way. The
 GPU checks the order each time, for tables above a size set per operation
 (10,000 to 4 million rows). On unsorted data the check adds about 0.05 ms.
-Joins, and \code{distinct()} on string keys, don't use it.
+Joins don't use it, nor does \code{distinct()} on string keys. Grouped
+\code{summarise()}, \code{count()}, \code{distinct()} and \code{n_distinct()} don't when a column
+that they group by or compare is a double.
 }
 
 \subsection{Speed of sorting text}{

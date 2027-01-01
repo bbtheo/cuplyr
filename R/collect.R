@@ -9,9 +9,10 @@
 #' @param n The number of rows to bring back: the first `n` rows of the whole
 #'   result (in its row order, not per group), as `collect(head(x, n))`. The
 #'   GPU cuts them before the copy, and on a lazy table the limit is part of the
-#'   plan (an `arrange()` before it becomes a top-k); a scan of a CSV or parquet
-#'   file is still read in full first. `Inf` (the default) takes
-#'   every row. It must be a single number of at least 0, and is truncated to a
+#'   plan (an `arrange()` before it becomes a top-k). From a parquet file it then
+#'   reads only the part that holds these rows, where `head()` does (see "Rows by
+#'   position" in [read_parquet_gpu()]). A CSV file is still read in full first.
+#'   `Inf` (the default) takes every row. It must be a single number of at least 0, and is truncated to a
 #'   whole number (2.7 gives 2), as in dbplyr; it is checked before anything
 #'   runs. The rows kept are regrouped, as `head()` regroups a grouped data
 #'   frame, and the result keeps its rowwise-ness and attributes.

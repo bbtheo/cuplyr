@@ -2,25 +2,25 @@
 
 cuplyr now installs without a compiler. Its GPU code is a separate library that
 you get with `cuplyr_install()`, as a download or built on your machine. Run
-that once after you upgrade, unless you use the conda package. New is
-`read_csv_gpu()`, which reads CSV files on the GPU. Reading parquet files and
-moving data between R and the GPU got faster. An upgrade can break a script that
-calls `cuplyr::bind_rows()` or `install_cuplyr()`, or that relies on a result
-that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
+that once after you upgrade, unless you use the conda package. `read_csv_gpu()`
+is new and reads CSV files on the GPU. Reading parquet files and moving data
+between R and the GPU got faster. cuplyr now needs dplyr 1.2.0 or later. An
+upgrade can break a script that calls `cuplyr::bind_rows()` or
+`install_cuplyr()`, or that relies on a result that differed from dplyr's.
 
 ## Breaking changes
 
 * `bind_rows()` and `bind_cols()` are no longer exported, so loading cuplyr
   after dplyr no longer masks dplyr's functions. Replace `cuplyr::bind_rows()`
-  and `cuplyr::bind_cols()` with `dplyr::bind_rows()` and `dplyr::bind_cols()`.
-  They bind GPU tables on the GPU as before, and so do `rbind()` and `cbind()`
-  (#304).
+  and `cuplyr::bind_cols()` with `dplyr::bind_rows()` and `dplyr::bind_cols()`,
+  or attach dplyr. These, `rbind()` and `cbind()` still bind GPU tables on the
+  GPU (#304).
 
-* Installing cuplyr no longer compiles or includes its GPU code. That code is
-  now a separate library, the GPU binding, which you get with `cuplyr_install()`
-  or as part of the conda package. Without it the package still loads,
-  `has_gpu()` is `FALSE`, and a call that needs the GPU stops with an error that
-  says what to do (#178, #180).
+* Installing cuplyr no longer compiles its GPU code. That code is now a separate
+  library, the GPU binding, which you get with `cuplyr_install()` or as part of
+  the conda package. Without it the package still loads, `has_gpu()` is `FALSE`,
+  and a call that needs the GPU stops with an error that says what to do (#178,
+  #180).
 
 * cuplyr needs dplyr 1.2.0 or later (#76).
 
@@ -35,29 +35,37 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 * `infer_schema()` is deprecated and will be removed in a later release. To see
   a table's columns and types, use `names()` or `glimpse()` (#172).
 
-* `year()`, `month()`, `yday()` and `wday()` from lubridate return doubles on a
-  GPU table instead of integers, as they do in lubridate. `second()` returns a
-  double that keeps the fraction, `59.25` and not `59L`. Wrap the call in
-  `as.integer()` if you need an integer (#74, #197).
+* `inner_join()` and the other joins of lazy tables, which are the default,
+  raise the error of `unmatched = "error"`, or of a `relationship` such as
+  `"one-to-one"`, when the plan runs, for example at `collect()`, and no longer
+  when you call the join. To check at once, pipe the join into `compute()`
+  (#112).
 
-* `roll_min()` and `roll_max()` return the type of their input, such as an
-  integer or a `Date`, where the type used to depend on where the call ran. On
-  the GPU, data.table's `frollmin()` and `frollmax()` return a double, as in
-  data.table, and with `na.rm = TRUE` they give `Inf` or `-Inf` for a full
-  window of missing values. `?roll` has the types and the differences that
-  remain (#171).
+* `year()`, `month()`, `yday()` and `wday()` from lubridate return doubles on a
+  GPU table, as in lubridate, instead of integers. `second()` returns a double
+  that keeps the fraction, `59.25` and not `59L`. If you need an integer, wrap
+  the call in `as.integer()`, which runs it on the CPU (#74, #197).
+
+* `roll_min()` and `roll_max()` return the type of their input. The type used to
+  depend on where the call ran. On the GPU, data.table's `frollmin()` and
+  `frollmax()` return a double, as in data.table, and with `na.rm = TRUE` they
+  give `Inf` or `-Inf` for a complete window of only missing values. `?roll` has
+  the types and the differences that remain (#171).
 
 * `if_else()`, `case_when()` and `coalesce()` give dplyr's own error for values
   that can't be combined, such as a character and a number. `case_when()` also
-  follows dplyr for conditions of one value: `NA ~ x` works, and a call with
-  only such conditions and a column as `.default` is an error where it used to
-  return a value. Write `if (n() == 1) "single" else a` instead of
+  follows dplyr for conditions of one value: `NA ~ x` works, with dplyr's
+  deprecation warning, and a call with only such conditions and a column as
+  `.default` is an error where it used to return a value. Write
+  `if (n() == 1) "single" else a`, which runs on the CPU, instead of
   `case_when(n() == 1 ~ "single", .default = a)` (#140).
 
 * `lag()`, `lead()`, `na_if()`, `replace_when()` and `replace_values()` raise
-  dplyr's error for a constant that doesn't fit the type of `x`. `lag(i, default
-  = 0.5)` on an integer column used to cut the default to a whole number. Write
-  `lag(as.double(i), default = 0.5)` to keep it (#272).
+  dplyr's error for a constant, or a value from a column, that doesn't fit the
+  type of `x`. With an integer `i` and a double `d`, `lag(i, default = 0.5)` and
+  `replace_when(i, i == 1L ~ d)` used to cut the value to a whole number. To
+  keep the fraction, make `x` a double, as in
+  `lag(as.double(i), default = 0.5)`, which runs on the CPU (#272).
 
 * `bind_rows()` and the set operations, such as `union()`, give dplyr's error
   for two ordered factors with different levels, or an ordered factor and a
@@ -69,7 +77,7 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
   they don't know, such as a misspelled `lazzy = FALSE`. `lazy` has to be named:
   write `tbl_gpu(df, lazy = FALSE)`, not `tbl_gpu(df, FALSE)` (#286).
 
-* `pivot_longer()`, `drop_na()` and the other tidyr verbs stop on a GPU table
+* `pivot_longer()`, `drop_na()` and most other tidyr verbs stop on a GPU table
   with an error that says to `collect()` first, or names the dplyr verb that
   does the job on the GPU. Most of them already failed, but `replace_na()`
   returned the table unchanged (#305).
@@ -81,33 +89,31 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 
 ## Installation and requirements
 
-* `cuplyr_install()` sets up what cuplyr needs to use the GPU, apart from the
-  NVIDIA driver, without conda or a compiler. It downloads the RAPIDS and CUDA
-  libraries and a prebuilt binding (about 435 MB) into your cache directory, and
-  only when you call it. Prebuilt bindings exist for some R versions and
-  systems, and `cuplyr_backend_info()$binding_available` says whether there is
-  one for yours (#179, #181, #309, #310, #313).
+* `cuplyr_install()` downloads what cuplyr needs to use the GPU, apart from the
+  NVIDIA driver: the RAPIDS and CUDA libraries and a prebuilt binding, about 435
+  MB in all. You need no conda and no compiler, but a binding has to be
+  published for your R version and system, and
+  `cuplyr_backend_info()$binding_available` says whether it is (#179, #181,
+  #309, #310, #313).
 
 * `cuplyr_install(source = TRUE, prefix = )` builds the binding on your machine,
   for an R version or Linux system without a prebuilt one. It needs a conda or
   pixi environment with RAPIDS 26.02 or later, a C++ compiler, `make` and the
-  CUDA compiler. Unlike the build in 0.2.0, it writes nothing into the RAPIDS
-  environment (#183, #280, #306, #309, #334, #373).
+  CUDA compiler (#183, #280, #306, #309, #334, #373).
 
 * `cuplyr_backend_info()` shows which binding is in use, or why none is. cuplyr
-  loads the binding at the first call that needs the GPU, `library(cuplyr)`
-  included, and if that fails, the error says how to fix it.
+  loads it with `library(cuplyr)` or at the first call that needs the GPU. If
+  that fails, the error of a call that needs the GPU says how to fix it.
   `cuplyr_runtime_audit()` checks the installed files, and
   `cuplyr_cache_clean()` removes those that no installed cuplyr uses (#179,
   #180, #310, #358).
 
-* `check_deps()` reports only what applies to your setup. On a machine with no
-  binding it points to `cuplyr_install()` and doesn't also fail the CUDA toolkit
-  and RAPIDS. With `source = TRUE` it checks what a source build needs, and with
-  `verbose = TRUE` it prints what it looked at (#252, #374).
+* `check_deps()` reports only what applies to your setup. With `source = TRUE`
+  it checks what a source build needs, and with `verbose = TRUE` it prints what
+  it looked at (#252, #374).
 
-* `vignette("installation")` is new. It has the requirements, each way to
-  install, and what the loading errors mean (#184, #306).
+* `vignette("installation")` is new: the requirements, each way to install, and
+  what the loading errors mean (#184, #306).
 
 ## New features
 
@@ -124,37 +130,36 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 * `as_tbl_gpu()` makes a GPU table from a matrix, a list of columns or anything
   else `tibble::as_tibble()` accepts (#286).
 
-* `filter()` on a lazy table can move to an earlier place in the plan, so that
-  later steps work on fewer rows. It can now pass an `arrange()` or `rename()`,
-  pass a grouped `summarise()` or window function when it reads only grouping
-  columns, and go into the inputs of an inner, left or right join with the
-  default `relationship`. It stays where moving it could change the result, a
+* `filter()` on a lazy table can now run before an `arrange()`, a `rename()`, an
+  inner, left or right join with any `relationship` and, when it reads only
+  grouping columns, a grouped `summarise()` or window function, so that these
+  work on fewer rows. It stays where moving it could change the result, a
   warning or an error, and `explain()` shows where it runs (#15, #112).
 
 * `inner_join()` and the other joins of a lazy table with itself run the shared
   steps once when you `collect()`, so a warning from them comes once. Some steps
   can still run twice, and `vignette("query-optimization")` says which (#110).
 
-* `mutate()` and `filter()` run more expressions on the GPU, such as `mean(x,
-  na.rm = TRUE)`, and `%in%`, `n_distinct()` and `first()` of an `integer64`
-  column. `?mutate.tbl_gpu` lists what runs there (#74).
+* `mutate()` and `filter()` run more expressions on the GPU, such as
+  `mean(x, na.rm = TRUE)`, and `%in%`, `n_distinct()` and `first()` of an
+  `integer64` column. `?mutate.tbl_gpu` lists what runs there (#74).
 
 * `write_parquet_gpu()` writes a table in slices, so a table with more rows than
-  one row group (1e6 by default) needs less GPU memory. A wide table that ran
-  out of memory when written with zstd now writes. (#34).
+  one row group (1e6 by default) needs less GPU memory (#34).
 
-* `cuplyr_error_gpu_fatal` is a new error class for a CUDA error after which you
-  have to restart R to use the GPU. Such an error used to be reported as running
-  out of memory (#245).
+* `cuplyr_error_gpu_fatal` is the class of a CUDA error after which you have to
+  restart R to use the GPU. Such an error used to be reported as running out of
+  memory (#245).
 
 * `readRDS()` and `load()` can't bring back the GPU data of a saved table. Using
-  such a table now gives one error, `cuplyr_error_table_invalid`, which says to
+  such a table now gives the error `cuplyr_error_table_invalid`, which says to
   `collect()` before saving (#285).
 
 * `has_gpu()` is `FALSE` when a GPU is there but can't be queried, for example
-  because another process has it in exclusive mode, and `gpu_details()` gives
-  the reason. Set the environment variable `CUPLYR_DISABLE_GPU` to `"true"` to
-  test your code as if there were no GPU (#76, #138).
+  while another process has it in exclusive mode, and `gpu_details()` gives the
+  reason. With the environment variable `CUPLYR_DISABLE_GPU` set to `"true"`,
+  both report no GPU, so that you can test code that checks `has_gpu()`. Code
+  that doesn't check still uses the GPU (#76, #138).
 
 ## Performance
 
@@ -168,15 +173,16 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 * `collect()` and `pull()` are faster for text that repeats. 1e6 rows of 50,000
   distinct strings take a quarter of the time (#410).
 
-* `arrange()`, grouped `summarise()`, window functions, `distinct()` and
-  `n_distinct()` skip work on large tables whose rows are already in order. At
-  1e7 rows with integer keys, `arrange()` is 6 times as fast, `n_distinct()` 13
-  times, `distinct()` 2 times, window functions 1.9 times and `summarise()` 1.6
-  times. On unsorted data the check adds about 0.05 ms (#16).
+* `arrange()`, grouped `summarise()`, window functions, `distinct()` and, in an
+  ungrouped `summarise()`, `n_distinct()` skip work on large tables whose rows
+  are already in order. At 1e7 rows with integer keys, `arrange()` is 6 times as
+  fast, `n_distinct()` 13 times, `distinct()` 2 times, window functions 1.9
+  times and `summarise()` 1.6 times. On unsorted data the check adds about 0.05
+  ms, and `?arrange.tbl_gpu` says which columns don't gain (#16).
 
 * `arrange()` and window functions are faster when they sort first by text that
   repeats a lot: 1e6 rows with 50,000 distinct values sort in about a fifth of
-  the time. Some text sorts slower and can take up to 1.9 times as long, and
+  the time. Some text takes longer than before, up to 1.9 times, and
   `?arrange.tbl_gpu` says which (#409).
 
 * `filter()`, `mutate()`, `summarise()` and other verbs spend less time in R on
@@ -193,39 +199,40 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 
   Files of about 1,000 rows can take up to 0.1 ms longer (#301, #411).
 
-* `read_parquet_gpu()` reads long or mostly different text up to 6 times as fast
-  from files with very large pages: on an RTX 5070, 1e6 different names from a
-  DuckDB file take about 7 ms instead of 25. Large files with factors from
-  `write_parquet_gpu()` need less GPU memory while they are read, 59 MB instead
-  of 156 for ten factors of 1e6 rows. `?read_parquet_gpu` says which reads gain
-  (#411).
+* `read_parquet_gpu()` now uses up to four CPU threads for files that a GPU is
+  slow at, and the new option `cuplyr.parquet_host_threads` sets how many. From
+  files with very large pages, long or mostly different text reads up to 6 times
+  as fast: on an RTX 5070, 1e6 different names from a DuckDB file take about 7
+  ms instead of 25 (#411).
 
-* `head()`, `tail()` and `slice()` on a lazy parquet table read only the part of
-  the file that holds their rows. On an RTX 5070 the first ten of 1e6 rows of a
-  DuckDB file take about 1.2 ms instead of 9.6. Damage in the rest of the file
-  then goes unnoticed, and `options(cuplyr.parquet_pushdown = FALSE)` reads the
-  whole file (#412).
+* `read_parquet_gpu()` needs less GPU memory for large files with factors from
+  `write_parquet_gpu()`: 59 MB instead of 156 for ten factors of 1e6 rows.
+  `?read_parquet_gpu` says which reads gain (#411).
 
-* `filter()` on a lazy parquet table no longer checks a condition again on the
-  GPU when the parquet reader has applied it (#109).
+* `head()`, `tail()`, `slice()` and `collect(n = )` on a lazy parquet table read
+  only the part of the file that holds their rows. On an RTX 5070 the first ten
+  of 1e6 rows of a DuckDB file take about 1.2 ms instead of 9.6. Damage in the
+  rest of the file can then go unnoticed, and
+  `options(cuplyr.parquet_pushdown = FALSE)` reads the whole file.
+  `?read_parquet_gpu` says which steps still need all of it. A `filter()` no
+  longer repeats a condition that the parquet reader has applied (#109, #412).
 
 ## Minor improvements and bug fixes
 
 * `grepl()`, `sub()` and `gsub()` give R's result for a regular expression, or
   run on the CPU. Before, `[[:digit:]]` never matched, `.` didn't match a
-  newline, `\\1` in a replacement was inserted as text, and a pattern of one
-  certain size could make the GPU unusable. `\\w` and `\\b` still treat some
-  characters differently from R, as `?mutate.tbl_gpu` explains (#265, #266,
-  #330).
+  newline, `\\1` in a replacement was inserted as text, and some patterns could
+  make the GPU unusable. `\\w` and `\\b` still treat some characters differently
+  from R, as `?mutate.tbl_gpu` explains (#265, #266, #330).
 
 * `sum()` and `mean()` of doubles give base R's value when the sum overflows on
-  the way but the result fits, as in `mean(c(1e308, 1e308))`. The last bits can
-  still differ from base R, and `?summarise.tbl_gpu` says which other functions
-  can overflow (#67, #263).
+  the way but the result fits, as in `mean(c(1e308, 1e308))`. On a rowwise table
+  they can still overflow, and `?summarise.tbl_gpu` says which other functions
+  can. The last bits can still differ from base R (#67, #263).
 
 * `!`, `&` and `|` read `NaN` as missing, as base R does. Joins on `>=`, `<=`,
-  `between()` and the like match a `NaN` key to a `NaN` key under `na_matches =
-  "na"`, as dplyr does (#67).
+  `between()` and the like match a `NaN` key to a `NaN` key under
+  `na_matches = "na"`, as dplyr does (#67).
 
 * `^` follows R's rules for special values: `x^0` and `1^y` are 1, also for
   `NA`. The last bit of a power can still differ from R's. `cumprod()` of an
@@ -239,14 +246,13 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
   or `"unused"`, a column read only as an `order_by` key counts as used (#68,
   #267).
 
-* `mutate()`, `transmute()` and `add_tally()` no longer hang when a call that
-  needs the CPU is made in a `%>%` pipe or inside another verb's argument
-  (#375).
+* `mutate()`, `transmute()` and `add_tally()` no longer hang when they need the
+  CPU inside a `%>%` pipe or another verb's argument (#375).
 
-* `grepl()`, `substr()`, `lag()`, `slice()` and similar functions read a column
-  before a variable of the same name in arguments such as `pattern`, `n` and
-  `default`, as dplyr does. They used the variable, with no warning; write
-  `.env$name` if you want it (#223).
+* `grepl()`, `substr()`, `lag()`, `slice()` and similar functions use a column,
+  and not a variable of the same name, in arguments such as `pattern`, `n` and
+  `default`, as dplyr does. Write `.env$name` to get the variable, which they
+  used before (#223).
 
 * `paste0()` pastes a named `sep` as one more value, as R does, and `paste()`
   and `paste0()` of a single value no longer fail (#139).
@@ -254,33 +260,34 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 * `case_when()`, `case_match()`, `recode_values()`, `replace_values()` and
   `replace_when()` accept a trailing comma and an empty default. A formula
   spliced into `recode_values()`, `case_match()` or `replace_values()` with
-  `!!!` no longer picks up a variable of the same name from where you call
-  `mutate()`. `if_else(l, NA, NA)` is logical, as in dplyr (#215, #270, #372).
+  `!!!` uses the variables of the place where you wrote it, not of the place
+  where you call `mutate()`. `if_else(l, NA, NA)` is logical, as in dplyr (#215,
+  #270, #372).
 
 * `dplyr::bind_rows()` and the set operations accept an all-`NA` logical column
   next to text, a factor, a `Date` or a `POSIXct`, and give it that type.
   `dplyr::bind_rows()` and `dplyr::bind_cols()` also accept an input named
   `call` (#274, #363, #385).
 
-* `bind_rows()`, the set operations and the joins describe columns that can't be
-  combined as dplyr does. When they combine a `Date` with a `POSIXct`, a `Date`
-  before the year 0 or after 9999 becomes `NA`, as in dplyr (#133, #332).
+* `bind_rows()`, the set operations and the joins name the types of columns that
+  can't be combined as dplyr's errors do. When they combine a `Date` with a
+  `POSIXct`, a `Date` before the year 0 or after 9999 becomes `NA`, as in dplyr
+  (#133, #332).
 
 * `inner_join()` and the other joins no longer ignore a named `unmatched` value,
   such as `c(x = "error")`. Their `relationship` errors and many-to-many warning
   name the same row as dplyr's (#263, #385).
 
-* `union()` and `union_all()` keep a table's `.drop = FALSE` setting. `filter()`
-  and `slice()` with `.preserve = TRUE` keep the groups of unused factor levels
-  on a table grouped with `.drop = NA`. `group_trim(.drop = )` takes `1` and
-  `0`, as in dplyr (#68, #77).
+* `union()` and `union_all()` keep a table's `.drop = FALSE` setting, as in
+  dplyr. `filter()` and `slice()` with `.preserve = TRUE` keep the groups of
+  unused factor levels on a table grouped with `.drop = NA` (#68, #77).
 
 * `print()`, `format()` and `glimpse()` show the columns of a GPU table as
-  `glimpse()` shows a tibble's. `n_groups()` is faster with many text keys,
-  about 1 ms instead of 14 for 1e6 rows with 2e5 distinct strings (#77).
+  `glimpse()` shows a tibble's. `n_groups()` takes about 1 ms instead of 14 for
+  1e6 rows with 2e5 distinct strings (#77).
 
-* `collect()`, `pull()` and `print()` give a table's GPU memory back when they
-  fail or you interrupt them. It used to stay in use until R closed (#419).
+* A `collect()`, `pull()` or `print()` that fails or is interrupted no longer
+  keeps the table's GPU memory in use until R closes (#419).
 
 * `read_parquet_gpu()` gives the right values for files whose gzip or zstd pages
   are made of several parts. Before, some values were arbitrary, without an
@@ -289,14 +296,14 @@ that differed from dplyr's. cuplyr now needs dplyr 1.2.0.
 * `read_parquet_gpu()` checks a file's statistics before a `filter()` uses them
   to skip rows, so malformed ones no longer lose rows or crash the session. A
   page index that doesn't fit the file is an error that names the file, where it
-  used to make the GPU unusable (#33, #411).
+  used to make the GPU unusable. With a page index, an empty row group no longer
+  ends the R session, and text sizes that don't add up no longer give wrong
+  strings (#33, #411).
 
 * `?cuplyr` is a new help page that lists where to start, and the other help
-  pages have more examples (#307).
-
-* The installed vignettes show real output. The timings in
-  `vignette("performance")` and the memory measurements in `vignette("memory")`
-  are new (#32, #138, #404).
+  pages have more examples. The installed vignettes show real output, with new
+  timings in `vignette("performance")` and new memory measurements in
+  `vignette("memory")` (#32, #138, #307, #404).
 
 # cuplyr 0.2.0
 

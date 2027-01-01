@@ -44,7 +44,9 @@
 #' `n_distinct()` in an ungrouped `summarise()` skip work in the same way. The
 #' GPU checks the order each time, for tables above a size set per operation
 #' (10,000 to 4 million rows). On unsorted data the check adds about 0.05 ms.
-#' Joins, and `distinct()` on string keys, don't use it.
+#' Joins don't use it, nor does `distinct()` on string keys. Grouped
+#' `summarise()`, `count()`, `distinct()` and `n_distinct()` don't when a column
+#' that they group by or compare is a double.
 #'
 #' ## Speed of sorting text
 #' From 10,000 rows on, `arrange()` and the window functions sort much faster

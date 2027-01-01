@@ -147,7 +147,9 @@ is intact) opens without an error and fails at the read with
 \code{cuplyr_error_parquet_invalid}, not when a lazy table is made. Only the
 columns that are read are held to this, and a read of a few rows (see Rows by
 position) may not look at the index at all: then it gives the rows, which are
-the right ones.
+the right ones. With libcudf 26.02, sizes of text in a page index that are
+wrong but add up to the total in the footer aren't noticed, and can give wrong
+strings.
 Several files are read by one libcudf call that doesn't say which file a
 problem is in, so those messages say "one of the parquet files". Running out
 of GPU memory is \code{cuplyr_error_gpu_oom}, with the file in the message; a sticky
@@ -237,7 +239,8 @@ number instead of reading it as \code{NA}.
 
 \subsection{Rows by position}{
 
-\code{head()}, \code{tail()}, \code{slice_head()}, \code{slice_tail()} and \code{slice()} read only the
+\code{head()}, \code{tail()}, \code{slice_head()}, \code{slice_tail()}, \code{slice()} and
+\code{collect(n = )} read only the
 part of the files that holds their rows: single pages, which the CPU threads
 decode (see Decompression), or whole row groups, whichever is estimated to be
 faster. That goes for a number of rows or positive positions, on a scan or on

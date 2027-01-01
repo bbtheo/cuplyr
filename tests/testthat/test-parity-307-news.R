@@ -53,7 +53,7 @@ test_that("the changes that alter results or break scripts are under Breaking ch
     case_when = "is an error where it used to return a value",
     dplyr = "cuplyr needs dplyr 1.2.0 or later",
     infer_schema = "`infer_schema()` is deprecated",
-    binding = "Installing cuplyr no longer compiles or includes its GPU code",
+    binding = "Installing cuplyr no longer compiles its GPU code",
     bind = "`bind_rows()` and `bind_cols()` are no longer exported",
     base = "`duplicated()`, `anyDuplicated()`, `unlist()` and `str()` on a GPU table stop",
     tidyr = "`replace_na()` returned the table unchanged"
@@ -73,6 +73,6 @@ test_that("NEWS no longer says check_deps() never asks for a CUDA toolkit", {
 test_that("NEWS has a bullet for the documentation pass", {
   skip_if_no_source_tree()
   dev <- paste(p307n_dev(), collapse = "\n")
-  expect_match(dev, "(#307)", fixed = TRUE)
+  expect_match(dev, "#307", fixed = TRUE)
   expect_match(dev, "?cuplyr", fixed = TRUE)
 })
