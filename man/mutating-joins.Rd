@@ -131,7 +131,17 @@ have a genuine duplicate, for equality joins called directly; never for
 inequality/overlap joins or indirect calls, as in dplyr), \code{"one-to-one"}, \code{"one-to-many"},
 \code{"many-to-one"}, or \code{"many-to-many"} (silences the advisory warning).
 A violation raises dplyr's \verb{dplyr_error_join_relationship_*}
-condition, with its class vector and first-offending-row bullet.}
+condition, with its class vector and first-offending-row bullet. For a
+\code{join_by()} with another condition after its first inequality or
+\code{closest()} (\code{between()}, \code{within()} and \code{overlaps()} are two inequalities
+each), the GPU finds the violation and dplyr names the row, on the CPU from
+the key columns of both inputs.
+
+On a lazy table this error, and that of \code{unmatched = "error"}, comes when
+the plan runs, at \code{collect()} or \code{compute()} for example, and not when you
+call the join. Some joins still run, and raise it, when you call them, such
+as those that run in dplyr on the CPU (see Details) and those with
+\code{by = character()}.}
 }
 \value{
 A \code{tbl_gpu} with dplyr's own row/column contract for the given

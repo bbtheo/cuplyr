@@ -394,16 +394,6 @@ test_that("?mutate.tbl_gpu documents the last-bit difference and the workarounds
   }
 })
 
-test_that("NEWS.md has a bullet for #271 under the development version", {
-  news <- p271_read("NEWS.md")
-  dev <- strsplit(news, "\n# ", fixed = TRUE)[[1]][1]
-  expect_match(dev, "development version", fixed = TRUE)
-  bullets <- regmatches(dev, gregexpr("\n\\* [^\n]*(\n  [^\n]*)*", dev))[[1]]
-  hit <- bullets[grepl("(#271)", bullets, fixed = TRUE)]
-  expect_length(hit, 1)
-  expect_match(hit, "log10()", fixed = TRUE)
-})
-
 test_that("the perf gate has a benchmark that calls log10()", {
   src <- p271_read("tests", "testthat", "test-perf-regression.R")
   exprs <- parse(text = src, keep.source = FALSE)

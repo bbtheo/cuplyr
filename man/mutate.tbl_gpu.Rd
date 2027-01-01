@@ -109,7 +109,8 @@ rounding, as in R)
 \code{paste()} and \code{paste0()} when every argument is a string (a number or
 a logical argument runs on the CPU), with a constant \code{sep} and no
 \code{collapse}; and \code{grepl()}, \code{sub()} and \code{gsub()} with a constant
-pattern (\code{ignore.case}, \code{perl} and \code{useBytes} run on the CPU)
+pattern (\code{ignore.case}, \code{perl} and \code{useBytes} run on the CPU; see
+"Regular expressions" below)
 \item Dates and date-times: a \code{Date} plus or minus a whole number of
 days, lubridate's \code{year()}, \code{month()}, \code{day()}, \code{hour()}, \code{minute()},
 \code{second()}, \code{quarter()}, \code{yday()}, \code{wday()}, \code{floor_date()},
@@ -399,7 +400,57 @@ may be on the GPU
 \code{case_match()}'s \verb{.ptype=}/\verb{.size=}/\verb{.unmatched=},
 \code{recode_values()}'s and \code{replace_values()}'s \verb{from=}/\verb{to=} and
 \verb{unmatched=}/\verb{ptype=}, and \code{when_all()}'s and \code{when_any()}'s \verb{size=}
+\item \code{lag()}, \code{lead()}, \code{na_if()}, \code{replace_when()} and
+\code{replace_values()} that put a double column into an integer or logical
+\code{x}, or an integer column into a logical one: whether the values fit
+depends on the data. A constant that doesn't fit the type of \code{x}
+(\code{lag(i, default = 0.5)} of an integer) is dplyr's error
+\item \code{grepl()}, \code{sub()}, \code{gsub()}, \code{trimws()}, \code{substr()}, \code{nchar()},
+\code{startsWith()}, \code{endsWith()}, \code{lag()}, \code{lead()}, \code{nth()}, \code{ntile()} and
+the rolling-window functions when an argument that sets how they work
+(\code{pattern}, \code{which}, \code{n}, \code{default}, ...) reads a column. A column wins
+over a variable of the same name, as in dplyr; write \code{.env$name} to read
+the variable and stay on the GPU
+\item \code{recode_values()}, \code{case_match()} and \code{replace_values()} with a
+formula built outside the call (spliced with \verb{!!!} or \verb{!!}, or made with
+\code{rlang::new_formula()}), unless each side is a constant or a variable of
+the formula's own environment that holds a vector. Inside \code{across()},
+\code{if_any()} and \code{if_all()}, such a formula also runs on the CPU when it
+holds \code{.x}, a lambda's argument or \code{cur_column()}. In \code{case_when()} and
+\code{replace_when()} every formula built outside the call does
 }
+}
+
+\subsection{Regular expressions}{
+
+\code{grepl()}, \code{sub()} and \code{gsub()} give R's result on the GPU, apart from the
+difference below, or run in dplyr on the CPU. Patterns are written here as in
+an R string. These run on the CPU:
+\itemize{
+\item the POSIX classes other than \verb{[[:digit:]]}, \verb{[[:xdigit:]]},
+\verb{[[:space:]]}, \verb{[[:blank:]]} and \verb{[[:cntrl:]]} (so \verb{[[:alpha:]]},
+\verb{[[:punct:]]} and the rest)
+\item \code{"\\\\<"} and \code{"\\\\>"}, back-references in the pattern, and an interval
+with no lower bound (\code{"a{,2}"})
+\item a counted repetition of \code{"\\\\S"}, \code{"\\\\D"}, \code{"\\\\W"} or of a negated
+class that holds a POSIX class, such as \code{"\\\\S{2}"}
+\item in \code{sub()} and \code{gsub()}, \code{"\\\\1"} to \code{"\\\\9"} in the replacement, and a
+pattern with \code{|}, a group, a lazy quantifier or an empty match (an empty
+pattern included); in \code{gsub()} also \code{"\\\\b"} and \code{"\\\\B"}
+\item patterns the GPU library can't compile, very large ones, groups
+nested more than 50 deep, and long chains of optional parts (\verb{(a?|b?)}
+repeated 40 times)
+\item patterns that compile to about 2,048 bytes, a size that can make the
+GPU unusable. \code{"^a{118}$"} is one, and so is a shorter pattern with many
+bracket expressions such as \verb{[a-c]}
+\item every regular expression when R's locale is not UTF-8
+(\code{fixed = TRUE} stays on the GPU)
+}
+One difference from R remains. \code{"\\\\w"}, \code{"\\\\W"}, \code{"\\\\b"} and \code{"\\\\B"} use the
+GPU's Unicode set of word characters. It differs from R's on about 99,000
+code points, mostly above U+FFFF (CJK Extension B, mathematical letters),
+plus a few others such as superscript digits. A pattern R rejects raises R's
+error when the verb is called, on a lazy table too.
 }
 
 \subsection{Performance}{

@@ -284,7 +284,9 @@ regroup_set_op <- function(result, x) {
 #' logical or integer column with an integer64 one gives integer64 (integer64
 #' and double have no common type: an error, as in dplyr), a `Date` and a
 #' `POSIXct` combine to `POSIXct`, two factors
-#' with different levels combine to a factor with the union of the levels,
+#' with different levels combine to a factor with the union of the levels (two
+#' ordered factors with different levels, or an ordered and a plain one, are an
+#' error, as in dplyr),
 #' and a factor next to a character column gives a character column. A
 #' column-type mix that dplyr refuses (integer vs. character, factor vs.
 #' integer, ...) is an error naming the column and both types. A logical

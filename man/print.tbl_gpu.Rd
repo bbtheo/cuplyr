@@ -27,7 +27,8 @@
 \item{x}{A \code{tbl_gpu}.}
 
 \item{width}{The width of the output in characters. \code{NULL} (the default)
-uses the \code{width} option.}
+uses the \code{width} option. With \code{Inf} the column lines still stop at the
+width of the console, as for a tibble.}
 
 \item{...}{Not used.}
 

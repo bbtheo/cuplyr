@@ -100,7 +100,7 @@ test_that("NEWS.md announces the deprecation of infer_schema()", {
   dev <- strsplit(news, "\n# cuplyr ", fixed = TRUE)[[1]][[1]]
   expect_match(dev, "# cuplyr (development version)", fixed = TRUE)
   expect_match(dev, "`infer_schema()`", fixed = TRUE)
-  expect_match(dev, "(#172)", fixed = TRUE)
+  expect_match(dev, "#172", fixed = TRUE)
 })
 
 # --- 2. show_query() link -----------------------------------------------------

@@ -9,11 +9,12 @@
 #' @param n The number of rows to bring back: the first `n` rows of the whole
 #'   result (in its row order, not per group), as `collect(head(x, n))`. The
 #'   GPU cuts them before the copy, and on a lazy table the limit is part of the
-#'   plan (an `arrange()` before it becomes a top-k); a scan of a CSV or parquet
-#'   file is still read in full first. `Inf` (the default) takes
-#'   every row. It must be a single number of at least 0, and is truncated to a
-#'   whole number (2.7 gives 2), as in dbplyr; it is checked before anything
-#'   runs. The rows kept are regrouped, as `head()` regroups a grouped data
+#'   plan (an `arrange()` before it becomes a top-k). From a parquet file it then
+#'   reads only the part that holds these rows, in the cases where `head()` does
+#'   (see "Rows by position" in [read_parquet_gpu()]). A CSV file is still read
+#'   in full first. `Inf` (the default) takes every row. It must be a single
+#'   number of at least 0, and is truncated to a whole number (2.7 gives 2), as
+#'   in dbplyr; it is checked before anything runs. The rows kept are regrouped, as `head()` regroups a grouped data
 #'   frame, and the result keeps its rowwise-ness and attributes.
 #'
 #' @return A [tibble::tibble] containing the data from the GPU table (a
@@ -84,7 +85,21 @@
 #' 40.9 ms with `defer` (measured on 2026-12-29 on the same machine).
 #' `collect()` also asks for them where `defrag` is `never`, which we did not
 #' measure. Both settings are files in `/sys/kernel/mm/transparent_hugepage/`,
-#' and the word in square brackets is the one in use.
+#' and the word in square brackets is the one in use. With any other `defrag`
+#' setting, the usual `madvise` included, `collect()` doesn't ask, because
+#' asking could make the system stop to clear space. Factors, and date-times in
+#' a time zone other than UTC, gain less from these pages, because R copies them
+#' once more. Text columns gain nothing.
+#'
+#' A text column whose values repeat is collected faster, because R makes each
+#' distinct string once. That goes for columns of 50,000 rows or more in which
+#' at most about 70% of the values (not counting `NA`) differ. Other text
+#' columns, and the levels of a factor, don't gain.
+#'
+#' After its first large transfer with `tbl_gpu()` or `collect()`, the R process
+#' keeps up to 16 MiB of page-locked memory for the next one. A system that
+#' can't provide page-locked memory still transfers, through ordinary memory and
+#' more slowly.
 #'
 #' @seealso
 #' \code{\link{tbl_gpu}} for creating GPU tables,

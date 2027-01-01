@@ -117,8 +117,12 @@ issue before you start so two people don't do the same work (see
 - Open the pull request as a draft early if you like, so others can see the
   approach and comment before it is finished. Mark it ready for review when
   it is done; the merge gate doesn't run on drafts.
-- Add a bullet to `NEWS.md` under "development version" for anything a user
-  can see. Start with the function name and write what the user can now do.
+- Add an entry to `NEWS.md` under "development version" for anything a user
+  can see. Write one to three sentences (a test allows 90 words): the function
+  name first, what the user can now do, and the issue number last, as in
+  `(#123)`. Limits and rare cases go on the help page. Related changes share
+  an entry, so first look for one in the section that you can extend. Leave
+  out the fix of a fault that no release had.
 - Don't change the version in `DESCRIPTION`. Only release pull requests do.
 - Give the pull request a conventional-commit title (`feat: ...`, `fix: ...`,
   `perf: ...`, `docs: ...`, `test: ...`, `refactor: ...`). The title becomes

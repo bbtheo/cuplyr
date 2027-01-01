@@ -278,8 +278,6 @@ test_that("NEWS no longer says no prebuilt binding is published by anything", {
   news <- paste(readLines(file.path(cuplyr_source_root(), "NEWS.md"), warn = FALSE), collapse = " ")
   news <- gsub("\\s+", " ", news)
   expect_no_match(news, "No prebuilt binding is published yet (#181)", fixed = TRUE)
-  # the bullet still says what cuplyr_install() does until bindings are published
-  expect_match(news, "no prebuilt cuplyr binding is published", fixed = TRUE)
-  # and this change has its own bullet
-  expect_match(news, "(#252)", fixed = TRUE)
+  # and the change is in there
+  expect_match(news, "#252", fixed = TRUE)
 })

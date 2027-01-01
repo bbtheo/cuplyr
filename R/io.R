@@ -368,8 +368,8 @@ parquet_diff <- function(want, got) {
 #' @param .data A `tbl_gpu`. A lazy plan is run first (it stays lazy: the
 #'   table you passed is not changed), groups are not written.
 #' @param compression `"snappy"` (the default), `"zstd"`, `"lz4"` or `"none"`.
-#' @param row_group_size Rows per row group, or `NULL` for libcudf's default
-#'   (one million).
+#' @param row_group_size Rows per row group, a whole number up to
+#'   `.Machine$integer.max`, or `NULL` for libcudf's default (one million).
 #'
 #' @return `read_parquet_gpu()`: a `tbl_gpu`. `write_parquet_gpu()`: `.data`,
 #'   invisibly.
@@ -465,7 +465,9 @@ parquet_diff <- function(want, got) {
 #' `cuplyr_error_parquet_invalid`, not when a lazy table is made. Only the
 #' columns that are read are held to this, and a read of a few rows (see Rows by
 #' position) may not look at the index at all: then it gives the rows, which are
-#' the right ones.
+#' the right ones. With libcudf 26.02, sizes of text in a page index that are
+#' wrong but add up to the total in the footer aren't noticed, and can give wrong
+#' strings or make the GPU unusable until you restart R.
 #' Several files are read by one libcudf call that doesn't say which file a
 #' problem is in, so those messages say "one of the parquet files". Running out
 #' of GPU memory is `cuplyr_error_gpu_oom`, with the file in the message; a sticky
@@ -544,10 +546,13 @@ parquet_diff <- function(want, got) {
 #' `cuplyr_error_parquet_schema_changed`, like any other change of the file.
 #' Statistics that are consistent but false (bounds that aren't the real ones,
 #' or "all missing" with no bounds for a row group that holds values) can't be
-#' detected from the footer.
+#' detected from the footer. One effect: an integer column that holds
+#' `-2147483648` while its statistics wrongly give a larger minimum keeps that
+#' number instead of reading it as `NA`.
 #'
 #' ## Rows by position
-#' `head()`, `tail()`, `slice_head()`, `slice_tail()` and `slice()` read only the
+#' `head()`, `tail()`, `slice_head()`, `slice_tail()`, `slice()` and
+#' `collect(n = )` read only the
 #' part of the files that holds their rows: single pages, which the CPU threads
 #' decode (see Decompression), or whole row groups, whichever is estimated to be
 #' faster. That goes for a number of rows or positive positions, on a scan or on
@@ -573,7 +578,9 @@ parquet_diff <- function(want, got) {
 #' very many strings and at a large dictionary, so the threads rewrite the column
 #' chunks of text that have one, uncompressed ones too, into small pages that it
 #' reads fast. The row groups that a `filter()` leaves out by their statistics
-#' don't count in that estimate. The values are the same.
+#' don't count in that estimate. The values are the same. Most files whose pages
+#' suit the GPU take as long as without the threads, and files of about 1,000
+#' rows up to 0.1 ms longer.
 #' `options(cuplyr.parquet_host_threads = )` sets the number of threads, and 0
 #' leaves the work to the GPU. The threads keep 2.5 MB of memory each between
 #' reads, and 10 MB more when gzip or zstd files are read.
@@ -582,7 +589,9 @@ parquet_diff <- function(want, got) {
 #' only the first frame of such a zstd page. Column chunks with such pages are
 #' always decompressed on the CPU, whatever the option says. If one of these
 #' pages doesn't give the size its header names, or a gzip member has the wrong
-#' checksum, the read fails with `cuplyr_error_parquet_invalid`.
+#' checksum, the read fails with `cuplyr_error_parquet_invalid`. Looking for such
+#' pages costs a little: one column of 200 small zstd files reads in 9 ms instead
+#' of 8.
 #'
 #' libcudf 26.06 to 26.12 refuse a page of the encoding BYTE_STREAM_SPLIT in which
 #' every value is missing, as DuckDB writes for doubles and floats with

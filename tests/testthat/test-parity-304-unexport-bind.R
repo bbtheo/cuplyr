@@ -210,7 +210,7 @@ test_that("NEWS has a breaking-change bullet for the unexported binders", {
   news <- readLines(file.path(p304_root(), "NEWS.md"), warn = FALSE, encoding = "UTF-8")
   heads <- grep("^# ", news)
   dev <- paste(news[(heads[[1]] + 1L):(heads[[2]] - 1L)], collapse = "\n")
-  expect_match(dev, "(#304)", fixed = TRUE)
+  expect_match(dev, "#304", fixed = TRUE)
   expect_match(dev, "cuplyr::bind_rows()", fixed = TRUE)
   expect_match(dev, "dplyr::bind_rows()", fixed = TRUE)
   expect_match(dev, "[Bb]reaking")

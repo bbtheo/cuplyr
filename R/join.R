@@ -1200,7 +1200,17 @@ filtering_join <- function(join_type, x, y, by, copy, na_matches, user_env) {
 #'   inequality/overlap joins or indirect calls, as in dplyr), `"one-to-one"`, `"one-to-many"`,
 #'   `"many-to-one"`, or `"many-to-many"` (silences the advisory warning).
 #'   A violation raises dplyr's `dplyr_error_join_relationship_*`
-#'   condition, with its class vector and first-offending-row bullet.
+#'   condition, with its class vector and first-offending-row bullet. For a
+#'   `join_by()` with another condition after its first inequality or
+#'   `closest()` (`between()`, `within()` and `overlaps()` are two inequalities
+#'   each), the GPU finds the violation and dplyr names the row, on the CPU from
+#'   the key columns of both inputs.
+#'
+#'   On a lazy table this error, and that of `unmatched = "error"`, comes when
+#'   the plan runs, at `collect()` or `compute()` for example, and not when you
+#'   call the join. Some joins still run, and raise it, when you call them, such
+#'   as those that run in dplyr on the CPU (see Details) and those with
+#'   `by = character()`.
 #' @return A `tbl_gpu` with dplyr's own row/column contract for the given
 #'   join type. `right_join()`'s row order is x-matched rows (in `x`'s own
 #'   order) followed by any unmatched `y` rows appended last.

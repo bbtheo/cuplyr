@@ -52,6 +52,8 @@
 #'     `Sys.getlocale("LC_COLLATE")` is `"C"` or `"POSIX"`; under any other
 #'     collation (`"en_US.UTF-8"`, say) the call runs in dplyr on the CPU.
 #'     The same holds for `min()` and `max()` of a string column.
+#'     Which patterns of `grepl()` run on the GPU, and where it differs from R,
+#'     is under "Regular expressions" in [mutate.tbl_gpu()]
 #'   \item Column-vs-column comparisons for every operator above
 #'   \item Math on columns inside a predicate (`+ - * / %% %/% ^`, `sqrt`,
 #'     `log`, `abs`, etc. -- the same set `mutate()` supports)
