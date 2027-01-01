@@ -135,8 +135,35 @@ test_that("rows by position, previews and filters read such files", {
   )
 })
 
+test_that("a filter that can't leave row groups out reads the pages in all of them", {
+  skip_if_no_gpu()
+  # No statistics for `id` in the first row group, as in a file put together by two writers: libcudf then uses those of no
+  # row group. (Their field gets an id that no reader knows.)
+  want <- as.data.frame(c(list(id = 1:180), ep_known()))
+  for (name in c("split_empty_pages_v2_snappy", "split_empty_pages_v1_none")) {
+    b <- ph_bytes(name)
+    n <- length(b)
+    foot <- ph_struct(b, n - 7 - sum(as.integer(b[n - 7:4]) * 256^(0:3)))$fields
+    group <- ph_struct(b, ph_list(b, foot[["4"]][["from"]])$items[1])$fields
+    chunk <- ph_struct(b, ph_list(b, group[["1"]][["from"]])$items[1])$fields
+    at <- ph_struct(b, chunk[["3"]][["from"]])$fields[["12"]][["from"]] - 1
+    expect_identical(as.integer(b[at]) %% 16L, 12L)
+    b[at] <- as.raw(0xFC)
+    f <- withr::local_tempfile(fileext = ".parquet")
+    writeBin(b, f)
+    for (threads in c(0, 4)) {
+      info <- paste(name, threads)
+      ep_expect(ph_read(f, threads = threads, lazy = TRUE, query = function(t) filter(t, id <= 10L)), as.list(want[1:10, ]), info)
+      ep_expect(ph_read(f, threads = threads, lazy = TRUE, query = function(t) filter(t, id > 125L)), as.list(want[126:180, ]), info)
+      ep_expect(ph_read(c(ph_file(name), f), threads = threads, lazy = TRUE, query = function(t) filter(t, id > 125L)),
+                as.list(want[rep(126:180, 2), ]), info)
+    }
+  }
+})
+
 test_that("only column chunks with such a page go through the host for it", {
   skip_if_no_gpu()
+  skip_if(!grepl("^26[.]1[02][.]", cuplyr_build_versions()[["libcudf"]]), "this libcudf reads such pages itself")
   # with the option at 0 the host takes what it has to
   chunks <- function(name, ...) ph_read(ph_file(name), threads = 0, ...)$chunks
   expect_identical(chunks("duckdb_v2_empty_group", columns = "z"), 0L)

@@ -18,6 +18,8 @@ ed_value <- function(place, b) {
 
 test_that("a page whose levels say there are values, and that has none, stays an error", {
   skip_if_no_gpu()
+  # (26.02 decodes a page of this encoding without a look at its size, and can go on for ever on one of these)
+  skip_if(numeric_version(cuplyr_build_versions()[["libcudf"]]) < "26.10", "this libcudf doesn't check such pages")
   for (name in c("split_empty_pages_v1_none", "split_empty_pages_v2_snappy", "split_empty_pages_v2_zstd")) {
     b <- ph_bytes(name)
     at <- ed_levels(b, 2L, 2L, v2 = grepl("_v2_", name))
