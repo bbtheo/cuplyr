@@ -119,7 +119,8 @@ format.tbl_gpu <- function(x, width = NULL, ..., n = NULL, max_extra_cols = NULL
 #'
 #' @param x A `tbl_gpu`.
 #' @param width The width of the output in characters. `NULL` (the default)
-#'   uses the `width` option.
+#'   uses the `width` option. With `Inf` the column lines still stop at the
+#'   width of the console, as for a tibble.
 #' @param ... Not used.
 #' @param n The number of rows shown for each column: one number of at least 0,
 #'   truncated to a whole number. `NULL` (the default) gives 10, as for a

@@ -31,8 +31,8 @@ table you passed is not changed), groups are not written.}
 
 \item{compression}{\code{"snappy"} (the default), \code{"zstd"}, \code{"lz4"} or \code{"none"}.}
 
-\item{row_group_size}{Rows per row group, or \code{NULL} for libcudf's default
-(one million).}
+\item{row_group_size}{Rows per row group, a whole number up to
+\code{.Machine$integer.max}, or \code{NULL} for libcudf's default (one million).}
 }
 \value{
 \code{read_parquet_gpu()}: a \code{tbl_gpu}. \code{write_parquet_gpu()}: \code{.data},
@@ -230,7 +230,9 @@ pushed, the read stops with an error of class
 \code{cuplyr_error_parquet_schema_changed}, like any other change of the file.
 Statistics that are consistent but false (bounds that aren't the real ones,
 or "all missing" with no bounds for a row group that holds values) can't be
-detected from the footer.
+detected from the footer. One effect: an integer column that holds
+\code{-2147483648} while its statistics wrongly give a larger minimum keeps that
+number instead of reading it as \code{NA}.
 }
 
 \subsection{Rows by position}{
@@ -263,7 +265,9 @@ estimated to be faster, and the GPU the others. A GPU is also slow at a page of
 very many strings and at a large dictionary, so the threads rewrite the column
 chunks of text that have one, uncompressed ones too, into small pages that it
 reads fast. The row groups that a \code{filter()} leaves out by their statistics
-don't count in that estimate. The values are the same.
+don't count in that estimate. The values are the same. Most files whose pages
+suit the GPU take as long as without the threads, and files of about 1,000
+rows up to 0.1 ms longer.
 \code{options(cuplyr.parquet_host_threads = )} sets the number of threads, and 0
 leaves the work to the GPU. The threads keep 2.5 MB of memory each between
 reads, and 10 MB more when gzip or zstd files are read.
@@ -272,7 +276,9 @@ libcudf decompresses only the first member of a gzip page made of several, and
 only the first frame of such a zstd page. Column chunks with such pages are
 always decompressed on the CPU, whatever the option says. If one of these
 pages doesn't give the size its header names, or a gzip member has the wrong
-checksum, the read fails with \code{cuplyr_error_parquet_invalid}.
+checksum, the read fails with \code{cuplyr_error_parquet_invalid}. Looking for such
+pages costs a little: one column of 200 small zstd files reads in 9 ms instead
+of 8.
 }
 
 \subsection{Previews}{

@@ -65,6 +65,8 @@ the session's collation, so they run on the GPU only when
 \code{Sys.getlocale("LC_COLLATE")} is \code{"C"} or \code{"POSIX"}; under any other
 collation (\code{"en_US.UTF-8"}, say) the call runs in dplyr on the CPU.
 The same holds for \code{min()} and \code{max()} of a string column.
+Which patterns of \code{grepl()} run on the GPU, and where it differs from R,
+is under "Regular expressions" in \code{\link[=mutate.tbl_gpu]{mutate.tbl_gpu()}}
 \item Column-vs-column comparisons for every operator above
 \item Math on columns inside a predicate (\verb{+ - * / \%\% \%/\% ^}, \code{sqrt},
 \code{log}, \code{abs}, etc. -- the same set \code{mutate()} supports)

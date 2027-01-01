@@ -100,7 +100,21 @@ setting is \code{defer} and \code{collect()} asks for them: the same 1e7 rows to
 40.9 ms with \code{defer} (measured on 2026-12-29 on the same machine).
 \code{collect()} also asks for them where \code{defrag} is \code{never}, which we did not
 measure. Both settings are files in \verb{/sys/kernel/mm/transparent_hugepage/},
-and the word in square brackets is the one in use.
+and the word in square brackets is the one in use. With any other \code{defrag}
+setting, the usual \code{madvise} included, \code{collect()} doesn't ask, because
+asking could make the system stop to clear space. Factors, and date-times in
+a time zone other than UTC, gain less from these pages, because R copies them
+once more. Text columns gain nothing.
+
+A text column whose values repeat is collected faster, because R makes each
+distinct string once. That goes for columns of 50,000 rows or more in which
+at most about 70\% of the values (not counting \code{NA}) differ. Other text
+columns, and the levels of a factor, don't gain.
+
+After its first large transfer with \code{tbl_gpu()} or \code{collect()}, the R process
+keeps up to 16 MiB of page-locked memory for the next one. A system that
+can't provide page-locked memory still transfers, through ordinary memory and
+more slowly.
 }
 }
 \examples{

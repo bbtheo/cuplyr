@@ -462,6 +462,21 @@ A lazy table from `read_csv_gpu()` is the same kind of scan (`csv scan:`) with
 projection pruning only: libcudf's CSV reader has no filter, so a `filter()`
 stays a step that runs on the GPU after the read. See `?read_csv_gpu`.
 
+## Tables used more than once
+
+When a lazy table is joined with itself, or joined again further up the plan,
+`collect()` and `compute()` run the shared steps once, as dplyr evaluates a
+table once. A warning from such a step, like an integer overflow in `mutate()`,
+then comes once. A lazy `read_parquet_gpu()` table is read once too, with an
+exception that `?read_parquet_gpu` describes under "Pushdown".
+
+Two pipelines that you write out separately run twice, as in dplyr, even when
+they are the same. Steps that cuplyr runs when you call a verb, before
+`collect()`, can also run twice. Examples are the input of a step that runs on
+the CPU, of `nest_join()` when `y` is built from `x`, and of `semi_join()` on a
+grouped table with `.drop = FALSE`, and a table given twice to a set operation,
+`rows_*()`, `bind_rows()` or `bind_cols()`. The result is the same either way.
+
 ## Steps that run on the CPU
 
 A call cuplyr can't run on the GPU, such as `pnorm()`, runs on the CPU at the
@@ -552,10 +567,13 @@ tbl_gpu(d) |>
 
 A filter stays above `distinct()`, `head()`, `collapse()` and a `summarise()`
 without groups. A predicate stays above the step that computes a column it
-reads, as `total > 5` does here. A filter also stays above any step where
-moving it could change the rows, their order or the warnings you get, and
-sometimes above a step it could safely cross. `explain()` shows where each
-filter ended up.
+reads, as `total > 5` does here. A filter also stays above any step where moving
+it could change the rows, their order, or the warnings or errors you get, and
+sometimes above a step it could safely cross. Three cases to know: a condition
+on a grouping column of type double stays above the grouped step, any filter
+stays above an ungrouped `summarise()` or window step, and so does any filter
+after a `summarise()` or window step with `min()`, `max()`, `quantile()` or an
+integer `cumsum()`. `explain()` shows where each filter ended up.
 
 ### Segments
 

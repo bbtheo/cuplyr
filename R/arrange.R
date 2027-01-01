@@ -38,6 +38,24 @@
 #'
 #' For very large tables, consider filtering to reduce size before sorting.
 #'
+#' ## Rows that are already in order
+#' `arrange()` skips the sort when the rows are already in order. Grouped
+#' `summarise()` and `count()`, window functions, `distinct()` and
+#' `n_distinct()` in an ungrouped `summarise()` skip work in the same way. The
+#' GPU checks the order each time, for tables above a size set per operation
+#' (10,000 to 4 million rows). On unsorted data the check adds about 0.05 ms.
+#' Joins, and `distinct()` on string keys, don't use it.
+#'
+#' ## Speed of sorting text
+#' From 10,000 rows on, `arrange()` and the window functions sort much faster
+#' when the first sort column is text whose values repeat a lot. Other text, and
+#' text columns after the first, don't gain, and a check usually adds a fraction
+#' of a millisecond. Two kinds of text get slower. Long text whose values are
+#' all different (from 1,000 bytes) takes just under 1 ms more per 100 MB. And a
+#' column took up to 1.9 times as long when equally common values fill most of
+#' its rows and thousands of longer ones that share a long start, such as links
+#' with a session id, occur once.
+#'
 #' ## Supported column types
 #' Every column type a GPU table holds can be a sort key: double, integer,
 #' integer64, character, logical, factor, `Date` and `POSIXct`. A factor sorts

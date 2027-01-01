@@ -86,7 +86,8 @@
 #'     `paste()` and `paste0()` when every argument is a string (a number or
 #'     a logical argument runs on the CPU), with a constant `sep` and no
 #'     `collapse`; and `grepl()`, `sub()` and `gsub()` with a constant
-#'     pattern (`ignore.case`, `perl` and `useBytes` run on the CPU)
+#'     pattern (`ignore.case`, `perl` and `useBytes` run on the CPU; see
+#'     "Regular expressions" below)
 #'   \item Dates and date-times: a `Date` plus or minus a whole number of
 #'     days, lubridate's `year()`, `month()`, `day()`, `hour()`, `minute()`,
 #'     `second()`, `quarter()`, `yday()`, `wday()`, `floor_date()`,
@@ -372,7 +373,55 @@
 #'     `case_match()`'s `.ptype=`/`.size=`/`.unmatched=`,
 #'     `recode_values()`'s and `replace_values()`'s `from=`/`to=` and
 #'     `unmatched=`/`ptype=`, and `when_all()`'s and `when_any()`'s `size=`
+#'   \item `lag()`, `lead()`, `na_if()`, `replace_when()` and
+#'     `replace_values()` that put a double column into an integer or logical
+#'     `x`, or an integer column into a logical one: whether the values fit
+#'     depends on the data. A constant that doesn't fit the type of `x`
+#'     (`lag(i, default = 0.5)` of an integer) is dplyr's error
+#'   \item `grepl()`, `sub()`, `gsub()`, `trimws()`, `substr()`, `nchar()`,
+#'     `startsWith()`, `endsWith()`, `lag()`, `lead()`, `nth()`, `ntile()` and
+#'     the rolling-window functions when an argument that sets how they work
+#'     (`pattern`, `which`, `n`, `default`, ...) reads a column. A column wins
+#'     over a variable of the same name, as in dplyr; write `.env$name` to read
+#'     the variable and stay on the GPU
+#'   \item `recode_values()`, `case_match()` and `replace_values()` with a
+#'     formula built outside the call (spliced with `!!!` or `!!`, or made with
+#'     `rlang::new_formula()`), unless each side is a constant or a variable of
+#'     the formula's own environment that holds a vector. Inside `across()`,
+#'     `if_any()` and `if_all()`, such a formula also runs on the CPU when it
+#'     holds `.x`, a lambda's argument or `cur_column()`. In `case_when()` and
+#'     `replace_when()` every formula built outside the call does
 #' }
+#'
+#' ## Regular expressions
+#' `grepl()`, `sub()` and `gsub()` give R's result on the GPU, apart from the
+#' difference below, or run in dplyr on the CPU. Patterns are written here as in
+#' an R string. These run on the CPU:
+#' \itemize{
+#'   \item the POSIX classes other than `[[:digit:]]`, `[[:xdigit:]]`,
+#'     `[[:space:]]`, `[[:blank:]]` and `[[:cntrl:]]` (so `[[:alpha:]]`,
+#'     `[[:punct:]]` and the rest)
+#'   \item `"\\<"` and `"\\>"`, back-references in the pattern, and an interval
+#'     with no lower bound (`"a{,2}"`)
+#'   \item a counted repetition of `"\\S"`, `"\\D"`, `"\\W"` or of a negated
+#'     class that holds a POSIX class, such as `"\\S{2}"`
+#'   \item in `sub()` and `gsub()`, `"\\1"` to `"\\9"` in the replacement, and a
+#'     pattern with `|`, a group, a lazy quantifier or an empty match (an empty
+#'     pattern included); in `gsub()` also `"\\b"` and `"\\B"`
+#'   \item patterns the GPU library can't compile, very large ones, groups
+#'     nested more than 50 deep, and long chains of optional parts (`(a?|b?)`
+#'     repeated 40 times)
+#'   \item patterns that compile to about 2,048 bytes, a size that can make the
+#'     GPU unusable. `"^a{118}$"` is one, and so is a shorter pattern with many
+#'     bracket expressions such as `[a-c]`
+#'   \item every regular expression when R's locale is not UTF-8
+#'     (`fixed = TRUE` stays on the GPU)
+#' }
+#' One difference from R remains. `"\\w"`, `"\\W"`, `"\\b"` and `"\\B"` use the
+#' GPU's Unicode set of word characters. It differs from R's on about 99,000
+#' code points, mostly above U+FFFF (CJK Extension B, mathematical letters),
+#' plus a few others such as superscript digits. A pattern R rejects raises R's
+#' error when the verb is called, on a lazy table too.
 #'
 #' ## Performance
 #' GPU arithmetic is highly parallel; memory bandwidth is usually the

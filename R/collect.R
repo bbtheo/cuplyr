@@ -84,7 +84,21 @@
 #' 40.9 ms with `defer` (measured on 2026-12-29 on the same machine).
 #' `collect()` also asks for them where `defrag` is `never`, which we did not
 #' measure. Both settings are files in `/sys/kernel/mm/transparent_hugepage/`,
-#' and the word in square brackets is the one in use.
+#' and the word in square brackets is the one in use. With any other `defrag`
+#' setting, the usual `madvise` included, `collect()` doesn't ask, because
+#' asking could make the system stop to clear space. Factors, and date-times in
+#' a time zone other than UTC, gain less from these pages, because R copies them
+#' once more. Text columns gain nothing.
+#'
+#' A text column whose values repeat is collected faster, because R makes each
+#' distinct string once. That goes for columns of 50,000 rows or more in which
+#' at most about 70% of the values (not counting `NA`) differ. Other text
+#' columns, and the levels of a factor, don't gain.
+#'
+#' After its first large transfer with `tbl_gpu()` or `collect()`, the R process
+#' keeps up to 16 MiB of page-locked memory for the next one. A system that
+#' can't provide page-locked memory still transfers, through ordinary memory and
+#' more slowly.
 #'
 #' @seealso
 #' \code{\link{tbl_gpu}} for creating GPU tables,

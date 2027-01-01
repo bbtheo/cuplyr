@@ -131,7 +131,11 @@ have a genuine duplicate, for equality joins called directly; never for
 inequality/overlap joins or indirect calls, as in dplyr), \code{"one-to-one"}, \code{"one-to-many"},
 \code{"many-to-one"}, or \code{"many-to-many"} (silences the advisory warning).
 A violation raises dplyr's \verb{dplyr_error_join_relationship_*}
-condition, with its class vector and first-offending-row bullet.}
+condition, with its class vector and first-offending-row bullet. For a
+\code{join_by()} with another condition after its first inequality or
+\code{closest()} (\code{between()}, \code{within()} and \code{overlaps()} are two inequalities
+each), the GPU finds the violation and dplyr names the row, on the CPU from
+the key columns of both inputs.}
 }
 \value{
 A \code{tbl_gpu} with dplyr's own row/column contract for the given
