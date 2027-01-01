@@ -17,9 +17,10 @@
 // such a page, the read starts again with that chunk made here.
 //
 // libcudf 26.10 and 26.12 take a page of the encoding BYTE_STREAM_SPLIT in which every value is missing for a damaged
-// one (#414; NVIDIA/cudf#25372, mended in 27.02). Such a page has no value bytes, and would have none in PLAIN. So the
-// chunks that may have one are made here too, and the new header says PLAIN, once the page's levels have said that
-// nothing is there. (All of this can go when libcudf 27.02 is the oldest one supported.)
+// one (#414; NVIDIA/cudf#25372, mended in 27.02). Such a page has no value bytes, and would have none in PLAIN. So when
+// a read fails on one it starts again with HostRequest::split: the chunks that may have such a page are made here too.
+// The new header says PLAIN once the page's levels have said that nothing is there. (All of this can go when libcudf
+// 27.02 is the oldest one supported.)
 //
 // A page this file doesn't take (a malformed header, sizes that don't fit, bytes that don't
 // decompress) throws HostPagesError, and the caller reads the files with libcudf alone: every error of
@@ -42,7 +43,6 @@
 #include <deque>
 #include <exception>
 #include <future>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -80,7 +80,7 @@ struct Chunk {                      // a column chunk
     int64_t values = 0;
     Compression codec = Compression::UNCOMPRESSED;
     bool needed = false;            // see HostPagesError
-    bool split = false;             // of a column whose BYTE_STREAM_SPLIT pages may be without a value (may_split())
+    bool split = false;             // may_split(): its BYTE_STREAM_SPLIT pages without a value become PLAIN
     size_t vat = 0, vlen = 0;       // where libcudf sees one that is made here
     std::shared_ptr<const Text> text;  // null: its pages stay what they are, uncompressed
 };
@@ -108,8 +108,8 @@ std::pair<std::vector<Page>, size_t> pages_of(const Chunk& c, Reader& reader) {
     return {std::move(pages), out};
 }
 
-// The size of a chunk made here, if it has to be because of a BYTE_STREAM_SPLIT page that seems to have no value. 0: it
-// has none, or its pages can't be followed. Reads the page headers.
+// The size of the chunk made here, if one of its BYTE_STREAM_SPLIT pages seems to have no value. 0: none does, or the
+// pages can't be followed. Reads the page headers.
 size_t size_if_empty(const Chunk& c, Reader& reader) {
     try {
         const auto [pages, size] = pages_of(c, reader);
@@ -309,7 +309,6 @@ struct HostPages {
     std::vector<File> files;
     std::vector<Chunk> chunks;            // made here: in file and column order, so by vat
     std::vector<Chunk> looks;             // gzip and zstd chunks left to libcudf, by file and place
-    std::vector<std::pair<std::string, Chunk>> others;  // as `Chunk::split`, with a codec the host doesn't have; the column
     std::vector<Job> jobs;                // asked for and not done yet
     std::vector<Range> ranges;            // asked for and not passed on yet
     std::vector<std::future<size_t>> own; // reads that libcudf's own sources do
@@ -677,9 +676,8 @@ struct Candidate {
     HostChunkId id;
     cudf::io::parquet::ColumnChunk* chunk;
     bool text = false, optional = false;  // flat text (that can hold nulls)
-    bool split = false, look = false;     // may_split(); its page headers have to be looked at for that
     bool host = false, rewrite = false;   // what pick_faster() says
-    size_t size = 0;                      // of the chunk made here, when it is known
+    size_t size = 0;                      // size_if_empty(), if that was asked
     Shape shape;
     double page_ms = 0, bytes_ms = 0, host_ms = 0;
     double walk_ms = 0, rewrite_ms = 0;
@@ -997,10 +995,11 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     const std::set<HostChunkId> several(req.several.begin(), req.several.end());
     const auto chunk_of = [&](const Candidate& k) {
         const auto& m = k.chunk->meta_data;
-        return Chunk{k.id, &work->files[k.id.file], size_t(chunk_at(m)), size_t(m.total_compressed_size), m.num_values, m.codec, several.count(k.id) > 0, k.split};
+        return Chunk{k.id, &work->files[k.id.file], size_t(chunk_at(m)), size_t(m.total_compressed_size), m.num_values, m.codec,
+                     several.count(k.id) > 0, may_split(*k.chunk, metas[k.id.file])};
     };
+    Reader reader;
     std::vector<Candidate> taken, rest, out;  // (`out`: of row groups the filter or the number of rows leaves out)
-    std::vector<Candidate> bare;              // uncompressed chunks that may have a page without a value
     bool alone = req.use == HostUse::Alone;
     int64_t left = req.rows;                  // of the rows to read, before this row group: libcudf counts them before it filters
     bool bloom = false;                       // libcudf may leave out more row groups, by their bloom filters
@@ -1014,23 +1013,27 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
                 const auto& m = cc.meta_data;
                 if (rg.num_rows == 0 && m.num_values == 0) continue;
                 if (m.path_in_schema.empty() || (!wanted.empty() && !wanted.count(m.path_in_schema[0]))) continue;
-                if (!sensible(cc, rg.num_rows, work->files[i].size)) alone = true;
+                const bool sound = sensible(cc, rg.num_rows, work->files[i].size);
+                if (!sound) alone = true;
                 if (m.bloom_filter_offset && !bloom) bloom = std::any_of(req.filter.begin(), req.filter.end(), [&](const HostBound& f) {
                     return f.op == "EQUAL" && f.column == m.path_in_schema[0]; });
                 Candidate c{{i, g, k}, &cc};
                 if (req.use == HostUse::Rule || req.use == HostUse::Rewrite) see_text(c, metas[i]);
                 // (a footer's null count of 0 saves the look; no other number says anything)
-                c.split = may_split(cc, metas[i]);
-                c.look = c.split && read && m.statistics.null_count.value_or(1) != 0 && placed(m, work->files[i].size);
-                if (c.look && m.codec == Compression::UNCOMPRESSED) bare.push_back(c);
-                else if (c.look && !can_decode(m.codec)) work->others.emplace_back(m.path_in_schema[0], chunk_of(c));
-                if (!(can_decode(m.codec) || (c.text && m.codec == Compression::UNCOMPRESSED)) || !placed(m, work->files[i].size)) continue;
-                (several.count(c.id) ? taken : read ? rest : out).push_back(c);
+                if (req.split && read && sound && m.statistics.null_count.value_or(1) != 0 && may_split(cc, metas[i])) {
+                    c.size = size_if_empty(chunk_of(c), reader);
+                }
+                const bool plain = m.codec == Compression::UNCOMPRESSED;
+                if (c.size > 0 && !plain && !can_decode(m.codec)) {
+                    auto& names = plan.split_columns;
+                    if (std::find(names.begin(), names.end(), m.path_in_schema[0]) == names.end()) names.push_back(m.path_in_schema[0]);
+                }
+                if (!(can_decode(m.codec) || (plain && (c.text || c.size > 0))) || !placed(m, work->files[i].size)) continue;
+                (c.size > 0 || several.count(c.id) ? taken : read ? rest : out).push_back(c);
             }
         }
     }
-    if (!work->others.empty()) plan.work = work;
-    size_t offered = rest.size();
+    const size_t offered = rest.size();
     rest.insert(rest.end(), out.begin(), out.end());
     // what libcudf has to decompress in full or not at all, in the files' order (which is the footers', as a rule)
     const auto looks_of = [&](const std::vector<Candidate>& from) {
@@ -1064,28 +1067,9 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
         });
         return plan;
     }
-    if (rest.empty() && taken.empty() && bare.empty()) return plan;
+    if (rest.empty() && taken.empty()) return plan;
 
     if (req.threads > 0) start_ahead(*work, std::span(rest).first(offered), bloom);
-
-    // the chunks with a BYTE_STREAM_SPLIT page that seems to have no value
-    std::vector<Candidate*> look;
-    for (Candidate& k : std::span(rest).first(offered)) if (k.look) look.push_back(&k);
-    for (Candidate& k : bare) look.push_back(&k);
-    each_index(threads, look.size(), [&](size_t k) {
-        Reader reader;
-        look[k]->size = size_if_empty(chunk_of(*look[k]), reader);
-    });
-    if (!look.empty()) {
-        const auto has = [](const Candidate& k) { return k.size > 0; };
-        const auto from = std::stable_partition(rest.begin(), rest.begin() + std::ptrdiff_t(offered), has);
-        const size_t n = size_t(from - rest.begin());
-        taken.insert(taken.end(), rest.begin(), from);
-        rest.erase(rest.begin(), from);
-        offered -= n;
-        std::copy_if(bare.begin(), bare.end(), std::back_inserter(taken), has);
-        if (n > 0) work->looks = looks_of(rest);
-    }
 
     size_t take = 0;
     if (req.use == HostUse::All || req.use == HostUse::Rewrite) {
@@ -1126,7 +1110,6 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
     std::vector<size_t> end(sources.size());
     for (size_t i = 0; i < end.size(); ++i) end[i] = (work->files[i].size + 63) & ~size_t(63);
     double cost = 0;
-    Reader reader;
     for (size_t i = 0; i < taken.size(); ++i) {
         const Candidate& k = taken[i];
         auto& m = k.chunk->meta_data;
@@ -1184,17 +1167,6 @@ HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<c
         sources[i] = std::make_unique<HostSource>(work, std::move(sources[i]), work->files[i], part_of(work->chunks, i), part_of(work->looks, i), end[i]);
     }
     return plan;
-}
-
-std::vector<std::string> parquet_split_columns(const HostPlan& plan) {
-    std::vector<std::string> out;
-    if (!plan.work) return out;
-    for (File& f : plan.work->files) f.source = nullptr;  // (gone with the read)
-    Reader reader;
-    for (const auto& [name, chunk] : plan.work->others) {
-        if (std::find(out.begin(), out.end(), name) == out.end() && size_if_empty(chunk, reader) > 0) out.push_back(name);
-    }
-    return out;
 }
 
 HostDone parquet_host_done(const HostPlan& plan) { return plan.work ? plan.work->done : HostDone{}; }

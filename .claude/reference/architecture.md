@@ -978,13 +978,14 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     checksums are compared then, the last one's too.
   - *BYTE_STREAM_SPLIT pages without a value* (`may_split()`, `seems_empty()`, `is_empty()`): every row of the page is
     missing, so it has levels and no value bytes, and libcudf 26.10 and 26.12 call that damage (0x800;
-    NVIDIA/cudf#25372, mended in 27.02). DuckDB's V2 files have one per all-missing row group of a double. The page
-    would be the same in PLAIN, so a chunk that by its page headers may have one is made on the host, in every mode but
-    `Alone` and uncompressed ones too, and the header's encoding byte becomes PLAIN. Only the page's own levels decide
-    that, never a null count: a damaged page keeps its header and libcudf's error. Headers are looked at only
-    where the footer names the encoding and doesn't say that nothing is missing. With a codec the host doesn't have the
-    error names the column (`parquet_split_columns()`, run after the failure). All of it can go when libcudf 27.02 is the
-    minimum.
+    NVIDIA/cudf#25372, mended in 27.02). DuckDB's V2 files have one per all-missing row group of a double or float. The
+    page would be the same in PLAIN, so the host makes the chunk and the header's encoding byte becomes PLAIN. Only the
+    page's own levels decide that, never a null count: a damaged page keeps its header and libcudf's error. No header
+    is read for this before libcudf has refused a page. Then `read_files()` sets `HostRequest::split` and reads once more:
+    the plan looks at the chunks whose footer names the encoding and doesn't say that nothing is missing, in every row
+    group (libcudf drops none by statistics when the first one of a file has none), and the host makes those with such
+    a page, uncompressed ones too. So a file with one costs about two reads, and others nothing. With a codec the host
+    doesn't have the error names the column (`HostPlan::split_columns`). All of it can go when libcudf 27.02 is the minimum.
   - *What makes no sense* (`sensible()`): the footer entry of a chunk that is taken is replaced, so what is
     wrong with it would be hidden from libcudf. One such entry among the columns that are read and
     the whole read is libcudf's (`HostUse::Alone`).

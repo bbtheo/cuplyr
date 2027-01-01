@@ -607,9 +607,9 @@
   (#424).
 
 * `read_parquet_gpu()` reads files with a BYTE_STREAM_SPLIT page in which every
-  value is missing. DuckDB writes them for a column of doubles without a value
-  with `PARQUET_VERSION V2`. Before, the read failed with "Parquet data decode
-  failed" (#414).
+  value is missing. With `PARQUET_VERSION V2` DuckDB writes one for each row group
+  in which a column of doubles or floats has no value. Before, the read failed
+  with "Parquet data decode failed" (#414).
 
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
   the result (a string with an embedded NUL byte, R out of memory) or that you

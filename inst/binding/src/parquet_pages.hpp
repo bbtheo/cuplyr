@@ -113,8 +113,7 @@ inline void put_varint(std::vector<uint8_t>& o, uint64_t v) {
     o.push_back(uint8_t(v));
 }
 
-constexpr int kSplit = 9;              // the encoding BYTE_STREAM_SPLIT
-constexpr uint8_t kSplitByte = 0x12;  // the same in a page header; PLAIN is 0
+constexpr uint8_t kSplitByte = 0x12;  // the encoding BYTE_STREAM_SPLIT (9) in a page header; PLAIN is 0
 constexpr size_t kLongestHeader = size_t(1) << 24;  // (statistics can be long)
 
 // Parses the header at `p` and builds the one of the uncompressed page: the same page type and

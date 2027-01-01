@@ -1051,7 +1051,8 @@ struct FilesRead {
 // or anything fails that the host had a part in, the files are read again, from new footers, with
 // only those chunks on the host that libcudf would get wrong, and libcudf words the error. If the host
 // can't do that either, libcudf reads alone. A chunk it would get wrong is then an error, as is one
-// that the host can't decompress. `factors` are the text columns that may come back as dictionaries, which
+// that the host can't decompress. When libcudf refuses a BYTE_STREAM_SPLIT page, all is read once more as it was, but
+// with HostRequest::split. `factors` are the text columns that may come back as dictionaries, which
 // they do if want_dictionaries() says so of the footers as the plan leaves them: text that the host rewrites
 // has no dictionary there, and is faster without. And only when the files have `dictionary_rows` rows together
 // (with fewer, the strings are faster for many factors or many files): all rows of the files that are read, also when
@@ -1118,16 +1119,21 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
             }
             host.use = host.use == HostUse::Needed ? HostUse::Alone : HostUse::Needed;
         } catch (const std::exception& e) {
+            const bool split = split_error(e.what());
+            if (split && !host.split && host.use != HostUse::Alone) {  // (once)
+                host.split = true;
+                host.filter.clear();  // (the page may be in a row group that it rules out and libcudf reads)
+                continue;
+            }
             if (!plan.taken || host.use == HostUse::Needed) {  // (the host had no part in it, or had to)
-                std::string columns;
-                if (split_error(e.what())) {
-                    for (const auto& c : cuplyr::parquet_split_columns(plan)) columns += (columns.empty() ? "'" : ", '") + c + "'";
-                }
-                if (columns.empty()) throw;
+                const auto& names = plan.split_columns;
+                if (!split || names.empty()) throw;
+                std::string columns = names.size() > 1 ? "columns " : "column ";
+                for (size_t i = 0; i < names.size(); ++i) columns += (i > 0 ? ", '" : "'") + names[i] + "'";
                 throw std::runtime_error(std::string(e.what()) + ". This libcudf can't read a page of the encoding BYTE_STREAM_SPLIT "
-                                         "in which every value is missing, as in column " + columns + ". Leave the column out with "
-                                         "`columns =`, or write the file again with snappy, gzip or zstd compression or without that "
-                                         "encoding (DuckDB: PARQUET_VERSION V1)");
+                                         "in which every value is missing, as in " + columns + ". Leave " +
+                                         (names.size() > 1 ? "them" : "it") + " out with `columns =`, or write the file again with snappy, "
+                                         "gzip or zstd compression or without that encoding (DuckDB: PARQUET_VERSION V1)");
             }
             host.use = HostUse::Needed;
         }

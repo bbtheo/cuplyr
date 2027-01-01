@@ -274,11 +274,12 @@ always decompressed on the CPU, whatever the option says. If one of these
 pages doesn't give the size its header names, or a gzip member has the wrong
 checksum, the read fails with \code{cuplyr_error_parquet_invalid}.
 
-libcudf before 27.02 may also refuse a page of the encoding BYTE_STREAM_SPLIT in
-which every value is missing, as DuckDB writes for doubles with
-\verb{PARQUET_VERSION V2}. Column chunks with such pages are passed on by the CPU too
-when they are uncompressed or snappy, gzip or zstd. With another codec (LZ4, for
-one) the read fails with \code{cuplyr_error_parquet_invalid}, which names the column.
+libcudf 26.10 and 26.12 refuse a page of the encoding BYTE_STREAM_SPLIT in which
+every value is missing, as DuckDB writes for doubles and floats with
+\verb{PARQUET_VERSION V2}. The file is then read a second time, and column chunks with
+such pages go through the CPU, whatever the option says, when they are
+uncompressed or snappy, gzip or zstd. With another codec (LZ4, for one) the read
+fails with \code{cuplyr_error_parquet_invalid}, which names the column.
 }
 
 \subsection{Previews}{
