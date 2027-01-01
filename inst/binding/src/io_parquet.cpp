@@ -1030,6 +1030,14 @@ void build_filter(const std::vector<FilterAtom>& atoms, ReadFilter& f) {
     }
 }
 
+// Is it libcudf's error of a BYTE_STREAM_SPLIT page without a value? (INVALID_BYTE_STREAM_SPLIT_SIZE, a bit of the
+// codes its decoder found.)
+bool split_error(const char* what) {
+    static constexpr char kCodes[] = "data decode failed with code(s) 0x";
+    const char* at = std::strstr(what, kCodes);
+    return at && (std::strtoul(at + sizeof(kCodes) - 1, nullptr, 16) & 0x800);
+}
+
 struct FilesRead {
     cudf::io::table_with_metadata table;
     std::vector<char> no_int_min;  // int_min_ruled_out()
@@ -1109,8 +1117,18 @@ FilesRead read_files(const cudf::io::parquet_reader_options& options, cuplyr::Ho
                                          " can't be decompressed: " + e.why);
             }
             host.use = host.use == HostUse::Needed ? HostUse::Alone : HostUse::Needed;
-        } catch (const std::exception&) {
-            if (!plan.taken || host.use == HostUse::Needed) throw;  // (the host had no part in it, or had to)
+        } catch (const std::exception& e) {
+            if (!plan.taken || host.use == HostUse::Needed) {  // (the host had no part in it, or had to)
+                std::string columns;
+                if (split_error(e.what())) {
+                    for (const auto& c : cuplyr::parquet_split_columns(plan)) columns += (columns.empty() ? "'" : ", '") + c + "'";
+                }
+                if (columns.empty()) throw;
+                throw std::runtime_error(std::string(e.what()) + ". This libcudf can't read a page of the encoding BYTE_STREAM_SPLIT "
+                                         "in which every value is missing, as in column " + columns + ". Leave the column out with "
+                                         "`columns =`, or write the file again with snappy, gzip or zstd compression or without that "
+                                         "encoding (DuckDB: PARQUET_VERSION V1)");
+            }
             host.use = HostUse::Needed;
         }
     }

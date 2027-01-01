@@ -51,7 +51,8 @@ struct HostBound {
 
 enum class HostUse {
     Alone,   // none: every chunk is libcudf's. One it would decompress in part is an error.
-    Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...)
+    Needed,  // only the chunks libcudf would decompress in part (gzip pages of several members ...), or refuse without
+             // a reason (BYTE_STREAM_SPLIT pages without a value)
     Rule,    // those, and the ones estimated to be faster on the host
     All,     // every chunk with a codec the host has, as it is (tests)
     Rewrite  // as All, and every chunk of text that can be is rewritten (tests)
@@ -79,7 +80,7 @@ struct HostPagesNeeded {
 struct HostPages;  // one read's work
 
 struct HostPlan {
-    std::shared_ptr<HostPages> work;  // null: nothing was changed
+    std::shared_ptr<HostPages> work;  // null: nothing was changed, and nothing is to be said of an error
     bool taken = false;               // some chunk is made on the host
 };
 
@@ -88,6 +89,10 @@ struct HostPlan {
 // are read. Throws HostPagesError, here or from the read. The plan has to outlive the read.
 HostPlan parquet_host_plan(const HostRequest& req, std::vector<std::unique_ptr<cudf::io::datasource>>& sources,
                            std::vector<cudf::io::parquet::FileMetaData>& metas);
+
+// After a read that failed on a BYTE_STREAM_SPLIT page without a value: the columns that have one (or seem to), among the
+// chunks whose codec the host doesn't have. Not before the read's sources are gone.
+std::vector<std::string> parquet_split_columns(const HostPlan& plan);
 
 // How many column chunks the host has made, and how many of them were text that it rewrote.
 struct HostDone { int chunks = 0, text = 0; };

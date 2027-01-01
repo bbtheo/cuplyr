@@ -53,9 +53,11 @@ pw_steps <- function(v) {
 }
 pw_strings <- function(s) unlist(lapply(s, function(x) c(pw_le(nchar(x, "bytes")), charToRaw(x))))
 
+# Doubles in BYTE_STREAM_SPLIT.
+pw_split <- function(v) as.vector(t(matrix(writeBin(as.double(v), raw(), endian = "little"), nrow = 8)))
+
 # A data page: `x` its rows, `values` the bytes of those that aren't NA. `stats`: bytes of a maximum in its header.
-pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity) {
-  levels <- pw_runs(!is.na(x))
+pw_page <- function(x, enc, values, v2 = FALSE, stats = NULL, pack = identity, levels = pw_runs(!is.na(x))) {
   if (!v2) levels <- c(pw_le(length(levels)), levels)
   body <- c(levels, values)
   size <- pw_int(length(body))
@@ -172,6 +174,53 @@ test_that("every kind of page gives its rows, wherever they are in it", {
       got <- pw_run(f, function(x) slice(x, rows), route)
       expect_identical(got$data, `rownames<-`(want[rows, ], NULL), info = paste(route, rows[1]))
       if (route == "pages") expect_identical(got$route, "pages")
+    }
+  }
+})
+
+test_that("BYTE_STREAM_SPLIT pages without a value are read, however their levels say so", {
+  skip_if_no_gpu()
+  none <- function(n) rep(NA_real_, n)
+  page <- function(x, ...) pw_page(x, 9, pw_split(x[!is.na(x)]), ...)
+  zeros <- function(rows, n) rep(c(pw_varint(2 * rows), as.raw(0)), n)  # `n` runs of `rows` missing ones
+  packed <- function(groups) c(pw_varint(2 * groups + 1), raw(groups))
+  levels <- list(
+    runs = list(1000, zeros(250, 4)), packed = list(1000, packed(125)), padded = list(1001, packed(126)),
+    both = list(1000, c(packed(63), zeros(496, 1))), row = list(1, zeros(1, 1)), one = list(3, packed(1)),
+    # (of 1,000 rows, levels of 144 bytes are the longest that are looked for)
+    most = list(1000, c(zeros(13, 64), zeros(21, 8)))
+  )
+  for (name in names(levels)) {
+    n <- levels[[name]][[1]]
+    for (v2 in c(FALSE, TRUE)) {
+      x <- list(1:20 / 4, none(n), c(none(9), 2.5), c(-1, none(999)), none(5))
+      pages <- list(page(x[[1]]), page(x[[2]], v2, levels = levels[[name]][[2]]), page(x[[3]], v2), page(x[[4]], !v2), page(x[[5]], !v2))
+      f <- pw_write(list(x = list(type = 5, pages = pages)))
+      for (threads in c(0, 4)) {
+        got <- ph_read(f, threads = threads)
+        expect_identical(got$data, list(x = unlist(x)), info = paste(name, v2, threads, got$message))
+        expect_identical(got$chunks, 1L)
+      }
+    }
+  }
+  # compressed, and the only page
+  for (x in list(none(1), none(5000))) {
+    f <- pw_write(list(x = list(type = 5, pages = list(page(x, pack = pw_gzip)))), codec = 2)
+    expect_identical(ph_read(f, threads = 0)$data, list(x = x))
+  }
+})
+
+test_that("a few values in a BYTE_STREAM_SPLIT page stay what they are on both sides of the size that is looked for", {
+  skip_if_no_gpu()
+  # 1,000 rows: up to 148 bytes, of which 4 are the length of the levels and up to 9 the levels
+  for (values in 14:20) {
+    x <- c(rep(NA, 1000 - values), seq_len(values) / 8)
+    page <- pw_page(x, 9, pw_split(x[!is.na(x)]))
+    f <- pw_write(list(x = list(type = 5, pages = list(page))))
+    for (threads in c(0, 4)) {
+      got <- ph_read(f, threads = threads)
+      expect_identical(got$data, list(x = x), info = paste(values, threads))
+      expect_identical(got$chunks, as.integer(length(pw_runs(!is.na(x))) + 4 + 8 * values <= 148), info = values)
     }
   }
 })

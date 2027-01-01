@@ -606,6 +606,11 @@
   costs a little: one column of 200 small zstd files reads in 9 ms instead of 8
   (#424).
 
+* `read_parquet_gpu()` reads files with a BYTE_STREAM_SPLIT page in which every
+  value is missing. DuckDB writes them for a column of doubles without a value
+  with `PARQUET_VERSION V2`. Before, the read failed with "Parquet data decode
+  failed" (#414).
+
 * `collect()`, `pull()` and `print()` of a `tbl_gpu` that fail while R makes
   the result (a string with an embedded NUL byte, R out of memory) or that you
   interrupt (Ctrl-C) now give the GPU memory of the table back. Before, the
