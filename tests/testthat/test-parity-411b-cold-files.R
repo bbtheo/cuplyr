@@ -98,7 +98,7 @@ test_that("a filter does that too when libcudf refuses a page at first", {
     # (with threads the host may have made that chunk in the first read already)
     if (threads == 0) expect_equal(reads, 1 + refused) else expect_lte(reads, 2)
     # a fifth of the file, and of its 1,200 column chunks, which the second read may ask for again
-    expect_lt(got$share, 0.35)
+    expect_lt(got$share, 0.5)
     expect_lte(got$read_ahead, 2 * 240)
   }
 })

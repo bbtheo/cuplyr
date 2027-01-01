@@ -983,7 +983,7 @@ paths, the file's columns (the fingerprint), the columns to read, the pushed pre
     page's own levels decide that, never a null count: a damaged page keeps its header and libcudf's error. No header
     is read for this before libcudf has refused a page. Then `read_files()` sets `HostRequest::split` and reads once more:
     the plan looks at the chunks whose footer names the encoding and doesn't say that nothing is missing, and the host
-    makes those with such a page, uncompressed ones too. If that is refused too, the filter goes and every row group is
+    makes those with such a page, uncompressed ones too. If that is refused too, `HostRequest::filter` goes and every row group is
     looked at (libcudf drops none by statistics when no file's first one has any for the filter's columns). So a read
     of such a file costs about two reads, rarely three, and others nothing. With a codec the host
     doesn't have the error names the column (`HostPlan::split_columns`). All of it can go when libcudf 27.02 is the minimum.
